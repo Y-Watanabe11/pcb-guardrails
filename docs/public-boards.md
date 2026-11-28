@@ -4,6 +4,25 @@ Date: 2026-11-12. KiCad 10.0.4 (macOS). Boards: the 20 demo projects in KiCad's 
 (`demos/`, gitlab.com/kicad/code/kicad, commit `595568f`, 2026-11-11). Nothing from them is stored in this
 repository; the run used copies in a scratch folder.
 
+## Re-check with 0.2.3 (2026-11-28)
+
+0.2.3 changed how plated holes join layers (only the layer span the drill file names) and how standard apertures
+with a hole are read. The same 20 boards (commit `595568f`, KiCad 10.0.4) were exported again from fresh copies,
+and both 0.2.2 and 0.2.3 (each installed from PyPI) ran on the same files.
+
+| Run | Result |
+|---|---|
+| `netcheck` (schematic), `netcheck --ipc356` (with and without `--pcb`), `fill`, `dfm --pcb`: 96 runs | exit code and JSON report identical between 0.2.2 and 0.2.3 in every run |
+| export options on CM5_MINIMA_3 (6 layers) and video (4 layers): no X2 / no macros / 5 digits, inch + routed slots + separate PTH/NPTH, three integer zero formats, Gerber X2 drill, minimal header | identical: PASS, minimal header exit 2 (plating unknown) |
+| exit codes against this record | unchanged: royalblue 54 OPEN and 183 undrillable vias, tiny_tapeout 1 OPEN 2 SHORT, openair GND OPEN and the F2 SHORT (IPC mode with `--pcb`: F2 and the Q1 / Q2 drain tabs), unrouted multichannel 61 OPEN, microwave exit 2 in IPC mode, constraints does not load, the rest PASS |
+
+No board uses a blind or buried drill span: KiCad wrote one drill file spanning all layers for each. The 183 vias
+of royalblue54L_feather are typed `blind` but span F.Cu to B.Cu, so KiCad writes them into that file too. No
+board uses an aperture with a hole. The new code paths are covered by the synthetic tests
+(`tests/test_drill_spans.py`, `tests/test_aperture_holes.py`) and by drill files KiCad 10.0.4 wrote for a
+synthetic four-layer board with a blind and a buried via. `wrongnet`, `dnp` and `libcheck` were not re-run: their
+code did not change.
+
 ## Method
 
 1. Copy each demo project; export Gerbers (`--check-zones`), Excellon drill and the KiCad XML netlist with
