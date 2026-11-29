@@ -268,6 +268,16 @@ board) were exported with KiCad 10.0.4 on copies and checked, then exported agai
 KiCad offers. See [`docs/public-boards.md`](https://github.com/Y-Watanabe11/pcb-guardrails/blob/main/docs/public-boards.md) for the method and every finding; in short, each
 remaining FAIL is either confirmed by KiCad's own DRC / schematic parity or is a real difference in the fab files.
 
+## Fault-injection benchmark
+
+`benchmarks/faults.py` writes one fault into a copy of a board's exported files and runs the checks on it. On 12
+of KiCad's public demo boards (522 mutants), every deleted hole (90), every short between neighbouring pads (110),
+the drill read in the wrong unit (12) and every 0.5 mm shift (44) was caught; missing files are exit 2. The blind
+spots are measured too: an SMD pad whose flash is missing while a track still ends on it passed in 32 of 34 cases,
+and layer shifts up to 0.2 mm mostly pass because connectivity does not change. See
+[`docs/benchmark.md`](https://github.com/Y-Watanabe11/pcb-guardrails/blob/main/docs/benchmark.md); a smaller run on
+the synthetic test board is part of CI.
+
 ## Roadmap
 
 - v0.2 (done, see [`CHANGELOG.md`](https://github.com/Y-Watanabe11/pcb-guardrails/blob/main/CHANGELOG.md)): design-freeze fingerprints, library preflight with pin/pad
@@ -297,6 +307,9 @@ checks that a fab package has its files; pcb-guardrails checks what is in those 
 - ほかに、ベタの抜け（`fill`）、ファブの規則値との比較と基板外の銅（`dfm`）、凍結したファイルの書き換え（`freeze`）、
   別ネットのパッドに触れる配線（`wrongnet`）、ライブラリの実在とピン番号（`libcheck`）、DNP の食い違い（`dnp`）。
 - `netcheck --format agent` は AI エージェントが読んで動けるように、判定・証拠・原因の候補・次の手順を順に出力します。
+- 故障を注入するベンチマーク（`benchmarks/faults.py`）: KiCad の公開デモ基板 12 枚・522 件で、穴の欠落・隣接パッドの
+  短絡・ドリルの単位違い・0.5 mm のずれはすべて検出。パッドの銅が消えても配線の端が残る場合など、見逃す場合も
+  数字で公開しています（`docs/benchmark.md`）。
 - インストール: `pip install pcb-guardrails`
 
 ## Citing

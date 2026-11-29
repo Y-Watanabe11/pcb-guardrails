@@ -6,3 +6,4 @@ include .claude-plugin/marketplace.json
 recursive-include plugins *
 recursive-include .claude/skills *.md
 recursive-include .agents/skills *.md
+recursive-include benchmarks *.py

@@ -1,0 +1,353 @@
+"""Fault-injection benchmark: how often do the checks catch a fault in the exported fab files?
+
+Each mutant is a copy of a board's fab folder (Gerber + Excellon, as exported) with exactly one fault written into
+the files: a copper layer file missing or empty, the pours of a layer gone, a layer or the drill shifted, one hole
+missing, the drill read in the wrong unit, a short between two neighbouring pads, a pad flash missing. Every
+mutant is a defect by construction: the fab would build something other than the design. ``netcheck`` (and
+``fill``, for layers that are planes in the clean board) then runs on the mutant, and the result is counted as
+
+    FAIL          a check exited 1: the fault was found
+    NOT CHECKED   no check failed, but one exited 2: the files were not accepted as checkable
+    MISSED        every check exited 0: the fault passed
+
+The clean board must pass the same checks first; boards that do not are skipped (their mutants could not be told
+apart from the existing failures).
+
+    python benchmarks/faults.py --boards boards.json --out results.json [--samples 5] [--seed 1] [--workers 4]
+
+``boards.json``: ``[{"id": "...", "fab": "<folder>", "netlist": "<board.net.xml>", "pcb": "<board.kicad_pcb>"}]``
+(``netlist`` / ``pcb`` may be left out: then only ``fill`` runs). The Gerbers must use ``%FSLA..%`` integer
+coordinates and the drill files decimal Excellon, as KiCad writes them by default.
+"""
+from __future__ import annotations
+
+import argparse
+import contextlib
+import io
+import json
+import random
+import re
+import shutil
+import sys
+import tempfile
+from concurrent.futures import ProcessPoolExecutor
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from pcb_guardrails.cli import main as cli_main
+from pcb_guardrails.fill import run_fill
+from pcb_guardrails.gerber import discover
+from pcb_guardrails.kicad import copper_name, load_net_ties, load_netlist, load_pcb
+
+SHIFTS_MM = (0.05, 0.1, 0.2, 0.5)
+# ASSUMPTION: a layer whose clean copper covers at least 30 % of the board is a plane, and the benchmark asks
+# `fill` for at least half of its clean coverage. A real check takes the planes and their minimum from the stack-up.
+PLANE_MIN_COVERAGE = 0.30
+PLANE_MIN_FRACTION = 0.5
+SHORT_WIDTH_MM = 0.1
+SHORT_CANDIDATES = 50   # shorts are drawn between pads among the closest pairs of different nets
+
+
+# ----------------------------------------------------------------------------- text-level edits
+def _gerber_scale(text: str) -> float:
+    """File units per mm for a Gerber file (``%FSLAX46Y46*%`` with ``%MOMM*%`` -> 1e6)."""
+    m = re.search(r"%FSLAX(\d)(\d)Y\d\d\*%", text)
+    if not m:
+        raise ValueError("only %FSLA..% integer Gerber coordinates are supported")
+    per_mm = 1 / 25.4 if "%MOIN*%" in text else 1.0
+    return per_mm * 10 ** int(m.group(2))
+
+
+def _operation_lines(text: str):
+    """Yield (index, line, is_operation) for each line; lines inside %...% blocks and G04 comments are not operations."""
+    in_block = False
+    for i, line in enumerate(text.splitlines(keepends=True)):
+        s = line.strip()
+        starts = s.startswith("%")
+        if in_block or starts:
+            in_block = not (s.endswith("%") and (len(s) > 1 or in_block))
+            yield i, line, False
+            continue
+        yield i, line, not s.startswith("G04")
+
+
+def shift_gerber(text: str, dx: float, dy: float) -> str:
+    """Move every X / Y coordinate (not the I / J arc offsets, which are relative) by (dx, dy) mm."""
+    k = _gerber_scale(text)
+    ox, oy = round(dx * k), round(dy * k)
+
+    def move(m):
+        return f"{m.group(1)}{int(m.group(2)) + (ox if m.group(1) == 'X' else oy)}"
+
+    return "".join(re.sub(r"([XY])([+-]?\d+)", move, line) if op else line for _, line, op in _operation_lines(text))
+
+
+def drop_regions(text: str) -> str:
+    """The layer without its regions (G36 ... G37): what a board with unfilled pours plots."""
+    return re.sub(r"G36\*.*?G37\*\n?", "", text, flags=re.S)
+
+
+def empty_gerber(text: str) -> str:
+    """Header and aperture definitions only: a layer with no copper."""
+    keep = [line for _, line, op in _operation_lines(text) if not op]
+    return "".join(keep) + "M02*\n"
+
+
+def add_stroke(text: str, a: tuple[float, float], b: tuple[float, float], width: float) -> str:
+    """A dark stroke from a to b (mm, Gerber frame), appended before M02."""
+    k = _gerber_scale(text)
+    unit_w = width / 25.4 if "%MOIN*%" in text else width
+    used = {int(d) for d in re.findall(r"%ADD(\d+)", text)}
+    d = max(used | {9}) + 1
+    cmd = (f"%LPD*%\n%ADD{d}C,{unit_w:.6f}*%\nD{d}*\n"
+           f"X{round(a[0] * k)}Y{round(a[1] * k)}D02*\nG01*\nX{round(b[0] * k)}Y{round(b[1] * k)}D01*\n")
+    i = text.rfind("M02*")
+    if i < 0:
+        raise ValueError("no M02 in the Gerber file")
+    return text[:i] + cmd + text[i:]
+
+
+def drop_flash_at(text: str, xy: tuple[float, float], tol_mm: float = 0.001) -> str | None:
+    """The layer without the flash (D03) at xy, or None if there is no flash there written with both X and Y."""
+    k = _gerber_scale(text)
+    lines = text.splitlines(keepends=True)
+    for i, line, op in _operation_lines(text):
+        m = op and re.match(r"^(?:G0[123])?X([+-]?\d+)Y([+-]?\d+)D0?3\*", line.strip())
+        if m and abs(int(m.group(1)) / k - xy[0]) <= tol_mm and abs(int(m.group(2)) / k - xy[1]) <= tol_mm:
+            return "".join(lines[:i] + lines[i + 1:])
+    return None
+
+
+@dataclass
+class DrillHit:
+    line: int
+    plated: bool
+    via: bool
+
+
+def drill_hits(text: str) -> list[DrillHit]:
+    """Single hits (not slots) of a decimal Excellon file, with plating and via / component from KiCad's
+    ``TA.AperFunction`` comments."""
+    tools, pending, cur, hits = {}, None, None, []
+    for i, line in enumerate(text.splitlines()):
+        s = line.strip()
+        m = re.match(r";\s*#@!\s*TA\.AperFunction,(Plated|NonPlated),[^,]*,(\w+)", s)
+        if m:
+            pending = (m.group(1) == "Plated", m.group(2) == "ViaDrill")
+            continue
+        m = re.match(r"^T(\d+)C", s)
+        if m:
+            tools[int(m.group(1))], pending = pending, None
+            continue
+        m = re.match(r"^T(\d+)$", s)
+        if m:
+            cur = int(m.group(1))
+            continue
+        if cur and re.match(r"^X[-+]?[\d.]+Y[-+]?[\d.]+$", s) and tools.get(cur):
+            plated, via = tools[cur]
+            hits.append(DrillHit(i, plated, via))
+    return hits
+
+
+def shift_excellon(text: str, dx: float, dy: float) -> str:
+    def move(m):
+        return f"X{float(m.group(1)) + dx:.4f}Y{float(m.group(2)) + dy:.4f}"
+    if "INCH" in text.split("%")[0]:
+        dx, dy = dx / 25.4, dy / 25.4
+    return re.sub(r"(?m)^X([-+]?[\d.]+)Y([-+]?[\d.]+)", move, text)
+
+
+# ----------------------------------------------------------------------------- mutants
+@dataclass
+class Board:
+    id: str
+    fab: Path
+    netlist: Path | None = None
+    pcb: Path | None = None
+    plane_min: dict[str, float] = field(default_factory=dict)
+
+
+@dataclass
+class Mutant:
+    board: str
+    fault: str
+    detail: str
+    edits: list[tuple[str, str | None]]   # (file name, new text, or None to delete the file)
+
+
+def _read(p: Path) -> str:
+    return p.read_text(encoding="utf-8", errors="replace")
+
+
+def mutants(board: Board, samples: int, rng: random.Random) -> list[Mutant]:
+    files = discover(board.fab)
+    n = len(files.copper)
+    out: list[Mutant] = []
+    add = lambda fault, detail, edits: out.append(Mutant(board.id, fault, detail, edits))  # noqa: E731
+    for num, _side, path in files.copper:
+        layer, text = copper_name(num, n), _read(path)
+        add("layer file missing", layer, [(path.name, None)])
+        add("layer empty", layer, [(path.name, empty_gerber(text))])
+        if "G36" in text:
+            add("pours missing", layer, [(path.name, drop_regions(text))])
+        for s in SHIFTS_MM:
+            add(f"layer shifted {s} mm", layer, [(path.name, shift_gerber(text, s, 0.0))])
+    drills = [(p, _read(p)) for p in files.drills]
+    if drills:
+        add("drill files missing", ", ".join(p.name for p, _ in drills), [(p.name, None) for p, _ in drills])
+    for p, text in drills:
+        if re.search(r"(?m)^METRIC", text):
+            add("drill in the wrong unit", p.name, [(p.name, re.sub(r"(?m)^METRIC", "INCH", text))])
+        for s in SHIFTS_MM:
+            add(f"drill shifted {s} mm", p.name, [(p.name, shift_excellon(text, s, 0.0))])
+    for kind, want in (("via hole missing", True), ("component hole missing", False)):
+        pool = [(p, text, h) for p, text in drills for h in drill_hits(text) if h.plated and h.via == want]
+        for p, text, h in rng.sample(pool, min(samples, len(pool))):
+            lines = text.splitlines(keepends=True)
+            add(kind, f"{p.name} line {h.line + 1}: {lines[h.line].strip()}", [(p.name, "".join(lines[:h.line] + lines[h.line + 1:]))])
+    if board.pcb and board.netlist:
+        out += _pad_mutants(board, files, samples, rng)
+    return out
+
+
+def _pad_mutants(board: Board, files, samples: int, rng: random.Random) -> list[Mutant]:
+    pads, _vias = load_pcb(board.pcb)
+    net = load_netlist(board.netlist).pins
+    n = len(files.copper)
+    outer = {copper_name(num, n): path for num, _s, path in files.copper if num in (1, n)}
+    tied = {ref for ref, _ in load_net_ties(board.pcb)}
+    out = []
+    smd = [p for p in pads if p.kind == "smd" and (p.ref, p.pin) in net and p.layers and p.layers[0] in outer]
+    texts = {layer: _read(path) for layer, path in outer.items()}
+    rng.shuffle(smd)
+    found = 0
+    for p in smd:
+        if found >= samples:
+            break
+        new = drop_flash_at(texts[p.layers[0]], p.xy)
+        if new is not None:
+            out.append(Mutant(board.id, "pad flash missing", f"{p.name} on {p.layers[0]}", [(outer[p.layers[0]].name, new)]))
+            found += 1
+    for layer, path in outer.items():
+        on = [p for p in pads if (p.kind == "thru_hole" or (p.layers and p.layers[0] == layer))
+              and (p.ref, p.pin) in net and p.ref not in tied]
+        pairs = []
+        for i, a in enumerate(on):
+            for b in on[i + 1:]:
+                if net[(a.ref, a.pin)] != net[(b.ref, b.pin)]:
+                    d = (a.xy[0] - b.xy[0]) ** 2 + (a.xy[1] - b.xy[1]) ** 2
+                    pairs.append((d, a, b))
+        pairs.sort(key=lambda t: t[0])
+        cand = pairs[:SHORT_CANDIDATES]
+        for d, a, b in rng.sample(cand, min(samples, len(cand))):
+            out.append(Mutant(board.id, "short between neighbouring pads",
+                              f"{a.name} - {b.name} on {layer} ({d ** 0.5:.2f} mm)",
+                              [(path.name, add_stroke(texts[layer], a.xy, b.xy, SHORT_WIDTH_MM))]))
+    return out
+
+
+# ----------------------------------------------------------------------------- running the checks
+def _cli(args: list[str]) -> tuple[int, dict | None]:
+    with tempfile.TemporaryDirectory() as t:
+        js = Path(t) / "r.json"
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            code = cli_main([*args, "--json", str(js)])
+        return code, (json.loads(js.read_text(encoding="utf-8")) if js.exists() else None)
+
+
+PROBLEM_KEYS = ("opens", "shorts", "no_copper", "breakouts", "vias_without_hole", "tiny_holes")
+
+
+def check(board: Board, fab: Path) -> dict:
+    res = {}
+    if board.netlist and board.pcb:
+        code, r = _cli(["netcheck", str(fab), "--netlist", str(board.netlist), "--pcb", str(board.pcb)])
+        res["netcheck"] = {"exit": code, "found": [k for k in PROBLEM_KEYS if r and r.get(k)]}
+    if board.plane_min:
+        args = ["fill", str(fab)] + [x for k, v in board.plane_min.items() for x in ("--min", f"{k}={v}")]
+        code, r = _cli(args)
+        res["fill"] = {"exit": code, "found": [f["layer"] for f in (r or {}).get("failures", [])]}
+    return res
+
+
+def verdict(res: dict) -> str:
+    codes = [c["exit"] for c in res.values()]
+    return "FAIL" if 1 in codes else "NOT CHECKED" if 2 in codes else "MISSED"
+
+
+def plane_minimums(fab: Path) -> dict[str, float]:
+    layers = run_fill(discover(fab))["layers"]
+    return {k: round(v["coverage"] * PLANE_MIN_FRACTION, 3) for k, v in layers.items() if v["coverage"] >= PLANE_MIN_COVERAGE}
+
+
+def run_mutant(board: Board, m: Mutant) -> dict:
+    with tempfile.TemporaryDirectory() as t:
+        fab = Path(t) / "fab"
+        shutil.copytree(board.fab, fab)
+        for name, text in m.edits:
+            if text is None:
+                (fab / name).unlink()
+            else:
+                (fab / name).write_text(text, encoding="utf-8")
+        res = check(board, fab)
+    return {"board": m.board, "fault": m.fault, "detail": m.detail, "verdict": verdict(res), "checks": res}
+
+
+def run_board(board: Board, samples: int, seed: int, workers: int = 1) -> dict:
+    try:
+        board.plane_min = plane_minimums(board.fab)
+    except Exception as e:   # no outline, unreadable files: the clean board cannot be checked
+        return {"board": board.id, "skipped": f"fill on the clean board: {e}", "mutants": []}
+    base = check(board, board.fab)
+    if any(c["exit"] != 0 for c in base.values()):
+        return {"board": board.id, "skipped": f"the clean board does not pass: {base}", "mutants": []}
+    ms = mutants(board, samples, random.Random(f"{seed}:{board.id}"))
+    if workers > 1:
+        with ProcessPoolExecutor(workers) as ex:
+            rows = list(ex.map(run_mutant, [board] * len(ms), ms))
+    else:
+        rows = [run_mutant(board, m) for m in ms]
+    return {"board": board.id, "plane_min": board.plane_min, "baseline": base, "mutants": rows}
+
+
+def summary(results: list[dict]) -> list[dict]:
+    by: dict[str, dict] = {}
+    for b in results:
+        for r in b["mutants"]:
+            s = by.setdefault(r["fault"], {"fault": r["fault"], "mutants": 0, "FAIL": 0, "NOT CHECKED": 0, "MISSED": 0})
+            s["mutants"] += 1
+            s[r["verdict"]] += 1
+    return list(by.values())
+
+
+def markdown(results: list[dict]) -> str:
+    rows = ["| Fault | Mutants | FAIL | NOT CHECKED | MISSED |", "|---|---|---|---|---|"]
+    for s in summary(results):
+        rows.append(f"| {s['fault']} | {s['mutants']} | {s['FAIL']} | {s['NOT CHECKED']} | {s['MISSED']} |")
+    return "\n".join(rows) + "\n"
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    ap.add_argument("--boards", required=True, help="JSON list of {id, fab, netlist, pcb}")
+    ap.add_argument("--out", required=True)
+    ap.add_argument("--samples", type=int, default=5, help="random holes, pads and shorts per class and board")
+    ap.add_argument("--seed", type=int, default=1)
+    ap.add_argument("--workers", type=int, default=1)
+    a = ap.parse_args(argv)
+    specs = json.loads(Path(a.boards).read_text(encoding="utf-8"))
+    results = []
+    for s in specs:
+        board = Board(s["id"], Path(s["fab"]), Path(s["netlist"]) if s.get("netlist") else None,
+                      Path(s["pcb"]) if s.get("pcb") else None)
+        r = run_board(board, a.samples, a.seed, a.workers)
+        results.append(r)
+        status = r.get("skipped") or f"{len(r['mutants'])} mutants"
+        print(f"{board.id}: {status}", file=sys.stderr, flush=True)
+    Path(a.out).write_text(json.dumps({"samples": a.samples, "seed": a.seed, "boards": results}, indent=1), encoding="utf-8")
+    print(markdown(results), end="")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

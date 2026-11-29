@@ -3,6 +3,15 @@
 Exit codes are part of the interface (0 pass, 1 fail, 2 not checked); every change to what they mean is listed
 under **Changed**.
 
+## [Unreleased]
+
+### Added
+
+- Fault-injection benchmark (`benchmarks/faults.py`): one fault per copy of a board's exported files (layer file
+  missing or empty, pours missing, layer or drill shifted, holes missing, drill in the wrong unit, a short between
+  neighbouring pads, a pad flash missing), counted as FAIL / NOT CHECKED / MISSED. Results on 12 of KiCad's demo
+  boards in `docs/benchmark.md`; the synthetic run is a test.
+
 ## [0.2.3] — 2026-11-28
 
 ### Added

@@ -1,0 +1,113 @@
+"""The fault-injection benchmark (benchmarks/faults.py): each edit does what its name says, and on the synthetic
+boards the faults a check is built for are all caught."""
+import random
+import sys
+from pathlib import Path
+
+import pytest
+from shapely.ops import unary_union
+
+sys.path.insert(0, str(Path(__file__).parent.parent / "benchmarks"))
+
+import faults  # noqa: E402
+from pcb_guardrails.gerber import parse_drill, parse_gerber  # noqa: E402
+from synth import _gerber, make_board, make_plane_board  # noqa: E402
+
+ARC = "G75*\nD10*\nX1000000Y0D02*\nG03X0Y1000000I-1000000J0D01*\nG01*\n"
+
+
+def _layer(tmp_path, body, name="l.gbr"):
+    p = tmp_path / name
+    p.write_text(_gerber("Copper,L1,Top", body))
+    return p
+
+
+def _bounds(path):
+    return unary_union(parse_gerber(path).objects).bounds
+
+
+def test_shift_moves_coordinates_not_arc_offsets(tmp_path):
+    src = _layer(tmp_path, ARC + "D11*\nX5000000Y5000000D03*\n")
+    moved = tmp_path / "m.gbr"
+    moved.write_text(faults.shift_gerber(src.read_text(), 0.5, -0.2))
+    assert _bounds(moved) == pytest.approx([b + d for b, d in zip(_bounds(src), (0.5, -0.2, 0.5, -0.2))], abs=1e-6)
+    assert "I-1000000J0" in moved.read_text()   # relative arc offsets unchanged
+    assert "%ADD11R,1.000000X1.000000*%" in moved.read_text()   # aperture definitions untouched
+
+
+def test_drop_regions_keeps_strokes(tmp_path):
+    region = "G36*\nX0Y0D02*\nX5000000Y0D01*\nX5000000Y5000000D01*\nX0Y0D01*\nG37*\n"
+    src = _layer(tmp_path, region + "D10*\nX10000000Y0D02*\nX12000000Y0D01*\n")
+    out = tmp_path / "o.gbr"
+    out.write_text(faults.drop_regions(src.read_text()))
+    assert len(parse_gerber(src).objects) == 2 and len(parse_gerber(out).objects) == 1
+
+
+def test_empty_layer_has_no_copper(tmp_path):
+    src = _layer(tmp_path, ARC + "D11*\nX5000000Y5000000D03*\n")
+    out = tmp_path / "o.gbr"
+    out.write_text(faults.empty_gerber(src.read_text()))
+    assert parse_gerber(out).objects == []
+
+
+def test_added_stroke_joins_the_two_points(tmp_path):
+    src = _layer(tmp_path, "D11*\nX0Y0D03*\nX5000000Y0D03*\n")
+    out = tmp_path / "o.gbr"
+    out.write_text(faults.add_stroke(src.read_text(), (0, 0), (5, 0), 0.1))
+    assert len(unary_union(parse_gerber(src).objects).geoms) == 2
+    assert unary_union(parse_gerber(out).objects).geom_type == "Polygon"
+
+
+def test_flash_is_dropped_only_where_it_is(tmp_path):
+    text = _layer(tmp_path, "D11*\nX0Y0D03*\nX5000000Y0D03*\n").read_text()
+    assert faults.drop_flash_at(text, (2.5, 0)) is None
+    out = tmp_path / "o.gbr"
+    out.write_text(faults.drop_flash_at(text, (5, 0)))
+    (obj,) = parse_gerber(out).objects
+    assert obj.centroid.x == pytest.approx(0)
+
+
+def test_drill_edits(tmp_path):
+    b = make_board(tmp_path)
+    text = (b["gerbers"] / "board.drl").read_text()
+    hits = faults.drill_hits(text)
+    assert [(h.plated, h.via) for h in hits] == [(True, True), (True, False), (True, False)]
+    out = tmp_path / "s.drl"
+    out.write_text(faults.shift_excellon(text, 0.2, 0))
+    assert [h.xy[0] for h in parse_drill(out)] == pytest.approx([h.xy[0] + 0.2 for h in parse_drill(b["gerbers"] / "board.drl")])
+
+
+def test_benchmark_on_the_synthetic_boards(tmp_path):
+    b = make_board(tmp_path / "two")
+    board = faults.Board("two", b["gerbers"], b["netlist"], b["pcb"])
+    r = faults.run_board(board, samples=3, seed=1)
+    assert "skipped" not in r and all(c["exit"] == 0 for c in r["baseline"].values())
+    got = {}
+    for m in r["mutants"]:
+        got.setdefault(m["fault"], set()).add(m["verdict"])
+    # the faults these checks are built for: always caught
+    for fault in ("layer empty", "layer shifted 0.5 mm", "drill in the wrong unit", "via hole missing",
+                  "component hole missing", "short between neighbouring pads"):
+        assert got[fault] == {"FAIL"}, fault
+    for fault in ("layer file missing", "drill files missing"):
+        assert got[fault] <= {"FAIL", "NOT CHECKED"}, fault
+    # the same seed gives the same mutants
+    again = faults.run_board(faults.Board("two", b["gerbers"], b["netlist"], b["pcb"]), samples=3, seed=1)
+    assert [m["detail"] for m in again["mutants"]] == [m["detail"] for m in r["mutants"]]
+
+    plane = faults.run_board(faults.Board("plane", make_plane_board(tmp_path / "p", filled=True)), samples=3, seed=1)
+    assert plane["plane_min"] == {"In1.Cu": pytest.approx(0.459, abs=1e-3)}
+    pours = [m for m in plane["mutants"] if m["fault"] == "pours missing"]
+    assert [m["verdict"] for m in pours] == ["FAIL"] and pours[0]["checks"]["fill"]["found"] == ["In1.Cu"]
+
+
+def test_clean_board_that_fails_is_skipped(tmp_path):
+    b = make_board(tmp_path, {"open_A"})
+    r = faults.run_board(faults.Board("bad", b["gerbers"], b["netlist"], b["pcb"]), samples=1, seed=1)
+    assert "does not pass" in r["skipped"] and r["mutants"] == []
+
+
+def test_seeded_samples_differ_by_board(tmp_path):
+    b = make_board(tmp_path)
+    one = faults.mutants(faults.Board("a", b["gerbers"], b["netlist"], b["pcb"]), 1, random.Random("1:a"))
+    assert one and all(m.edits for m in one)
