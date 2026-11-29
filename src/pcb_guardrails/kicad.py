@@ -23,6 +23,10 @@ class Pad:
     size: tuple[float, float] | None = None
     drill: tuple[float, float] | None = None   # (w, h); round holes have w == h
     net: str | None = None          # filled from the schematic netlist
+    shape: str | None = None        # rect / roundrect / oval / circle / trapezoid / custom
+    angle: float = 0.0              # orientation on the board, degrees (KiCad writes the pad's absolute angle)
+    rratio: float | None = None     # roundrect corner radius / min(width, height)
+    chamfered: bool = False
 
     @property
     def name(self) -> str:
@@ -90,7 +94,11 @@ def load_pcb(path: str | Path) -> tuple[list[Pad], list[Via]]:
                     drill = (float(dr[1]), float(dr[2] if len(dr) > 2 and not isinstance(dr[2], list) else dr[1]))
                 elif dr and not isinstance(dr[0], list):
                     drill = (float(dr[0]), float(dr[0]))
-            pads.append(Pad(ref, num, kind, (X, -Y), layers, size, drill))
+            shape = str(_S(p[3])) if len(p) > 3 and not isinstance(p[3], list) else None
+            rr = _kids(p, "roundrect_rratio")
+            pads.append(Pad(ref, num, kind, (X, -Y), layers, size, drill, shape=shape,
+                            angle=float(a[3]) if len(a) > 3 else 0.0, rratio=float(rr[0][1]) if rr else None,
+                            chamfered=bool(_kids(p, "chamfer_ratio") and _kids(p, "chamfer"))))
     for v in _kids(tree, "via"):
         at = _kids(v, "at")[0]
         vias.append(Via((float(at[1]), -float(at[2])), float(_kids(v, "size")[0][1]), float(_kids(v, "drill")[0][1])))

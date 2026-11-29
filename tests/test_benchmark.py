@@ -87,7 +87,7 @@ def test_benchmark_on_the_synthetic_boards(tmp_path):
         got.setdefault(m["fault"], set()).add(m["verdict"])
     # the faults these checks are built for: always caught
     for fault in ("layer empty", "layer shifted 0.5 mm", "drill in the wrong unit", "via hole missing",
-                  "component hole missing", "short between neighbouring pads"):
+                  "component hole missing", "short between neighbouring pads", "pad flash missing"):
         assert got[fault] == {"FAIL"}, fault
     for fault in ("layer file missing", "drill files missing"):
         assert got[fault] <= {"FAIL", "NOT CHECKED"}, fault

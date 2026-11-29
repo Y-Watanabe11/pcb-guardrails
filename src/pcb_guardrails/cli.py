@@ -120,7 +120,8 @@ def _from_ipc356(a, files):
 
 def _print_netcheck_text(r, files, nets_label="schematic nets") -> None:
     print(f"pads {r.pads}, {nets_label} with pads {r.nets}, copper layers {len(files.copper)}, drill files {len(files.drills)}")
-    print(f"OPEN {len(r.opens)} / SHORT {len(r.shorts)} / NO-COPPER {len(r.no_copper)} / BREAKOUT {len(r.breakouts)} / VIA-NO-HOLE {len(r.vias_without_hole)} / "
+    print(f"OPEN {len(r.opens)} / SHORT {len(r.shorts)} / NO-COPPER {len(r.no_copper)} / PAD-PARTIAL {len(r.pad_partial)} / "
+          f"BREAKOUT {len(r.breakouts)} / VIA-NO-HOLE {len(r.vias_without_hole)} / "
           f"pads of parts not in the schematic {len(r.not_in_netlist)} / copper islands without pads {len(r.islands)}")
     for o in r.opens:
         print(f"  OPEN  {o['net']}: " + " | ".join(", ".join(g) for g in o["groups"]))
@@ -145,6 +146,11 @@ def _print_netcheck_text(r, files, nets_label="schematic nets") -> None:
         print(f"  NET-TIE {' + '.join(t['nets'])} joined on purpose by {', '.join(t['net_ties'])}")
     for p in r.no_copper:
         print(f"  NO-COPPER {p['pad']} ({p['net']}) at {p['xy_kicad']} on {p['layers']}")
+    for p in r.pad_partial[:10]:
+        print(f"  PAD-PARTIAL {p['pad']} ({p['net']}) at {p['xy_kicad']} on {p['layer']}: only {p['covered']:.0%} "
+              "covered by copper (pad flash missing?)")
+    if len(r.pad_partial) > 10:
+        print(f"  PAD-PARTIAL ... {len(r.pad_partial) - 10} more")
     for l, c in r.clearance.items():
         m = c["min"]
         if m:

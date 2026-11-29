@@ -48,7 +48,8 @@ def make_board(root: Path, mutate: frozenset[str] | set[str] = frozenset()) -> d
     regen = "regenerated" in mutate
     date = "2026-02-02T12:34:56+00:00" if regen else "2026-01-01T00:00:00+00:00"
 
-    chunks = ["D11*\n" + _xy(9 + shift, 10, 3) + _xy(11 + shift, 10, 3),
+    r1_1 = "" if "no_pad_flash" in mutate else _xy(9 + shift, 10, 3)   # R1.1's flash gone; its trace still ends there
+    chunks = ["D11*\n" + r1_1 + _xy(11 + shift, 10, 3),
               "D12*\n" + _xy(19 + shift, 10, 3) + _xy(21 + shift, 10, 3),
               "D13*\n" + _xy(15 + shift, 14, 3),
               "D11*\n" + _xy(25 + shift, 10, 3)]  # U1.1, a no-connect pin

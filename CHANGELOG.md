@@ -11,6 +11,16 @@ under **Changed**.
   missing or empty, pours missing, layer or drill shifted, holes missing, drill in the wrong unit, a short between
   neighbouring pads, a pad flash missing), counted as FAIL / NOT CHECKED / MISSED. Results on 12 of KiCad's demo
   boards in `docs/benchmark.md`; the synthetic run is a test.
+- `netcheck` PAD-PARTIAL: an SMD pad less than 90 % covered by copper over its own shape shrunk to 80 % (rect,
+  rounded rect, oval, circle, at the pad's angle; other shapes: a central circle of a quarter of the smaller side).
+  A pad whose flash is missing while a track still ends on its centre passed (only the centre point was checked,
+  so it was not NO-COPPER); the benchmark had missed 32 of 34 such mutants. No PAD-PARTIAL on any of the 15550 SMD
+  pads of the 20 public KiCad boards. Pads read from the board now carry their shape and angle. Not checked with
+  `--ipc356` (no pad sizes are read from the IPC file).
+
+### Changed
+
+- `netcheck` can exit 1 on PAD-PARTIAL; the summary line and JSON have a PAD-PARTIAL count / `pad_partial` list.
 
 ## [0.2.3] — 2026-11-28
 

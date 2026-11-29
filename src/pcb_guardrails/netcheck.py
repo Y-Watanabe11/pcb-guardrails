@@ -3,6 +3,7 @@
     OPEN   one schematic net whose pads sit on two or more separate pieces of copper
     SHORT  one piece of copper carrying pads of two or more schematic nets
     NO-COPPER  a pad with no copper under it in the fab files (missing layer, shifted export, deleted pad)
+    PAD-PARTIAL  an SMD pad only partly covered by copper: its flash is gone and a track end remains
 
 Plated holes join copper on the layers their drill file names (``TF.FileFunction,Plated,1,2,Blind``): every layer
 for a through hole, only the stated pair for a blind or buried via. The CAD tool's own connectivity engine is never
@@ -13,7 +14,8 @@ from __future__ import annotations
 import collections
 from dataclasses import dataclass, field
 
-from shapely.geometry import Point
+from shapely.affinity import rotate, scale, translate
+from shapely.geometry import LineString, Point, box
 from shapely.ops import unary_union
 from shapely.strtree import STRtree
 
@@ -23,6 +25,14 @@ from .kicad import Netlist, Pad, copper_name
 
 VIA_HOLE_TOL_MM = 0.01   # a via and its drill hit: same position within the drill file's resolution (inch: 2.54 um)
 MIN_HOLE_MM = 0.01   # plated holes below this (KiCad writes T1C0.000 for a 0.00001 mm via drill) join no layers
+# An SMD pad's probe is its own shape (rectangle, rounded rectangle, oval, circle) shrunk to 80 % about its centre
+# and turned to its angle on the board. Shapes not modelled here (custom, trapezoid, chamfered, or pads without a
+# known shape, as from IPC-D-356) get a circle of radius min(width, height) / 4, which fits inside any of them.
+# On the 20 public KiCad boards (15550 SMD pads, 2 to 12 copper layers, 140 of them at 45 degrees), copper
+# covered every probe completely.
+PAD_PROBE_SCALE = 0.8
+PAD_PROBE_FRACTION = 0.25
+PAD_MIN_COVERED = 0.9
 
 
 class _UF:
@@ -154,6 +164,7 @@ class NetcheckResult:
     pads_without_pin: list[dict]    # pads with no symbol pin that share copper with a net (pads alone are not listed)
     breakouts: list[dict]
     vias_without_hole: list[dict]
+    pad_partial: list[dict]
     not_in_netlist: list[str]
     islands: list[dict]
     per_net: list[dict]
@@ -161,7 +172,8 @@ class NetcheckResult:
 
     @property
     def ok(self) -> bool:
-        return not (self.opens or self.shorts or self.no_copper or self.breakouts or self.vias_without_hole)
+        return not (self.opens or self.shorts or self.no_copper or self.breakouts or self.vias_without_hole
+                    or self.pad_partial)
 
     def to_dict(self) -> dict:
         return {"ok": self.ok, **{k: v for k, v in self.__dict__.items()}}
@@ -200,6 +212,39 @@ def find_breakouts(cu: Copper, outline=None, full: float = 0.99) -> list[dict]:
     return out
 
 
+def pad_probe(pad: Pad):
+    """The area of an SMD pad that its copper must cover (Gerber frame), or None when the pad has no size."""
+    if not pad.size or min(pad.size) <= 0:
+        return None
+    w, h = pad.size
+    m = min(w, h)
+    if pad.shape in ("rect", "roundrect", "oval", "circle") and not pad.chamfered:
+        if pad.shape == "circle":
+            g = Point(0, 0).buffer(w / 2, 32)
+        elif pad.shape == "oval":
+            g = (LineString([(-(w - h) / 2, 0), ((w - h) / 2, 0)]) if w >= h else
+                 LineString([(0, -(h - w) / 2), (0, (h - w) / 2)])).buffer(m / 2, 32)
+        else:
+            r = m * (pad.rratio or 0.0) if pad.shape == "roundrect" else 0.0
+            g = box(-w / 2 + r, -h / 2 + r, w / 2 - r, h / 2 - r).buffer(r, 16) if r > 0 else box(-w / 2, -h / 2, w / 2, h / 2)
+        g = rotate(scale(g, PAD_PROBE_SCALE, PAD_PROBE_SCALE, origin=(0, 0)), pad.angle, origin=(0, 0))
+        return translate(g, *pad.xy)
+    return Point(pad.xy).buffer(m * PAD_PROBE_FRACTION, 32)
+
+
+def pad_coverage(cu: Copper, pad: Pad) -> tuple[str, float] | None:
+    """(layer, covered fraction) of an SMD pad's probe; None for other pads or pads without a copper layer."""
+    if pad.kind not in ("smd", "connect"):
+        return None
+    probe = pad_probe(pad)
+    layer = next((l for l in pad.layers if l in cu.trees), None)
+    if probe is None or layer is None:
+        return None
+    tree, _idx, geoms = cu.trees[layer]
+    near = [geoms[j] for j in tree.query(probe, predicate="intersects")]
+    return layer, (unary_union(near).intersection(probe).area / probe.area if near else 0.0)
+
+
 def run_netcheck(files: FabFiles, pads: list[Pad], netlist: Netlist,
                  clearance_report: float = 0.2, net_ties: list[tuple[str, frozenset[str]]] = (),
                  vias: list | None = None) -> NetcheckResult:
@@ -234,6 +279,12 @@ def run_netcheck(files: FabFiles, pads: list[Pad], netlist: Netlist,
             continue
         pad_c[id(p)] = c
         clus[c].append(p)
+    pad_partial = []
+    for p in pads:
+        cov = pad_coverage(cu, p) if id(p) in pad_c else None
+        if cov and cov[1] < PAD_MIN_COVERED:
+            pad_partial.append({"pad": p.name, "net": p.net, "layer": cov[0], "covered": round(cov[1], 3),
+                                "xy_kicad": [round(p.xy[0], 3), round(-p.xy[1], 3)]})
 
     def real(net):
         return net and not net.startswith("unconnected-")
@@ -347,4 +398,4 @@ def run_netcheck(files: FabFiles, pads: list[Pad], netlist: Netlist,
             vias_without_hole.append({"xy_kicad": [round(v.xy[0], 3), round(-v.xy[1], 3)], "drill_mm": v.drill})
     return NetcheckResult(len(pads), len(net_clusters), opens, shorts, no_copper, ties, tiny,
                           sorted(pinless_joined, key=lambda d: d["pad"]), breakouts, vias_without_hole,
-                          not_in_netlist, islands, per_net, clearance)
+                          sorted(pad_partial, key=lambda d: d["pad"]), not_in_netlist, islands, per_net, clearance)

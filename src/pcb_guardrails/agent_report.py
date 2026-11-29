@@ -124,6 +124,15 @@ def _file_level(rep, r) -> None:
                     ["its copper layer file is missing", "the layer was exported with a different origin or offset",
                      "the pad is missing from the export"],
                     "check that every copper layer was exported with the same origin as the drill file; ask before re-exporting")
+    for p in r.pad_partial[:MAX_ITEMS]:
+        rep.problem("PAD-PARTIAL", f"pad {name(p['pad'])} (net {name(p['net'])}): only {p['covered']:.0%} of it is "
+                    f"covered by copper on {name(p['layer'])}",
+                    [f"at {_xy(p.get('xy_kicad'))}"],
+                    ["the pad's flash is missing from the export and only a track end remains",
+                     "the layer is shifted against the board data"],
+                    "compare the pad in the Gerber viewer with the board; ask the human before re-exporting")
+    if len(r.pad_partial) > MAX_ITEMS:
+        rep.warnings.append(f"{len(r.pad_partial) - MAX_ITEMS} more PAD-PARTIAL pads (see --json)")
 
 
 def render_netcheck(r, files, source: list[str] | None = None) -> str:
@@ -169,6 +178,7 @@ def render_netcheck(r, files, source: list[str] | None = None) -> str:
     checked = [f"{r.pads} pads and {r.nets} schematic nets against the copper of {n(len(files.copper), 'copper layer')} and "
                f"{n(len(files.drills), 'drill file')}: {names(p.name for _, _, p in files.copper)}, {names(p.name for p in files.drills)}",
                "every net is one piece of copper (OPEN), no two nets share copper (SHORT), every pad has copper (NO-COPPER)",
+               "every SMD pad is covered by copper over its shape (PAD-PARTIAL)",
                "plated holes sit inside their copper (BREAKOUT) and every via of the board has a hole (VIA-NO-HOLE)"]
     checked += [f"note: {line}" for line in source or [] if not line.startswith("WARN ")]
     rep.warnings += [line[5:] for line in source or [] if line.startswith("WARN ")]

@@ -12,7 +12,8 @@ by construction: the fab would build something other than the design. The result
 
 FAIL and NOT CHECKED both keep a bad board from being reported as passing; MISSED is the number that matters.
 
-Date: 2026-11-29. pcb-guardrails 0.2.3. Seed 1, 5 random samples per class and board.
+Date: 2026-11-29. pcb-guardrails 0.2.3 and main after it, which adds PAD-PARTIAL (see below). Seed 1, 5 random
+samples per class and board.
 
 ## Faults
 
@@ -42,27 +43,28 @@ told apart from the existing failures.
 ## Public KiCad boards
 
 The demo projects of KiCad's source tree (commit `595568f`, KiCad 10.0.4), exported from copies as in
-[public-boards.md](public-boards.md) (Gerbers with `--check-zones`, default Excellon). 12 boards, 522 mutants.
+[public-boards.md](public-boards.md) (Gerbers with `--check-zones`, default Excellon). 12 boards, 522 mutants (the
+same mutants in both columns).
 
-| Fault | Mutants | FAIL | NOT CHECKED | MISSED |
-|---|---|---|---|---|
-| layer file missing | 32 | 0 | 32 | 0 |
-| layer empty | 32 | 30 | 0 | 2 |
-| pours missing | 24 | 21 | 0 | 3 |
-| layer shifted 0.05 mm | 32 | 0 | 0 | 32 |
-| layer shifted 0.1 mm | 32 | 6 | 0 | 26 |
-| layer shifted 0.2 mm | 32 | 14 | 0 | 18 |
-| layer shifted 0.5 mm | 32 | 32 | 0 | 0 |
-| drill files missing | 12 | 0 | 12 | 0 |
-| drill in the wrong unit | 12 | 12 | 0 | 0 |
-| drill shifted 0.05 mm | 12 | 9 | 0 | 3 |
-| drill shifted 0.1 mm | 12 | 9 | 0 | 3 |
-| drill shifted 0.2 mm | 12 | 10 | 0 | 2 |
-| drill shifted 0.5 mm | 12 | 12 | 0 | 0 |
-| via hole missing | 40 | 40 | 0 | 0 |
-| component hole missing | 50 | 50 | 0 | 0 |
-| pad flash missing | 34 | 2 | 0 | 32 |
-| short between neighbouring pads | 110 | 110 | 0 | 0 |
+| Fault | Mutants | FAIL | NOT CHECKED | MISSED | MISSED with 0.2.3 |
+|---|---|---|---|---|---|
+| layer file missing | 32 | 0 | 32 | 0 | 0 |
+| layer empty | 32 | 30 | 0 | 2 | 2 |
+| pours missing | 24 | 21 | 0 | 3 | 3 |
+| layer shifted 0.05 mm | 32 | 2 | 0 | 30 | 32 |
+| layer shifted 0.1 mm | 32 | 11 | 0 | 21 | 26 |
+| layer shifted 0.2 mm | 32 | 19 | 0 | 13 | 18 |
+| layer shifted 0.5 mm | 32 | 32 | 0 | 0 | 0 |
+| drill files missing | 12 | 0 | 12 | 0 | 0 |
+| drill in the wrong unit | 12 | 12 | 0 | 0 | 0 |
+| drill shifted 0.05 mm | 12 | 9 | 0 | 3 | 3 |
+| drill shifted 0.1 mm | 12 | 9 | 0 | 3 | 3 |
+| drill shifted 0.2 mm | 12 | 10 | 0 | 2 | 2 |
+| drill shifted 0.5 mm | 12 | 12 | 0 | 0 | 0 |
+| via hole missing | 40 | 40 | 0 | 0 | 0 |
+| component hole missing | 50 | 50 | 0 | 0 | 0 |
+| pad flash missing | 34 | 33 | 0 | 1 | 32 |
+| short between neighbouring pads | 110 | 110 | 0 | 0 | 0 |
 
 Boards: CM5_MINIMA_3 (6 copper layers), kit-dev-coldfire-xilinx_5213 and video (4), RoyalBlue54L-NFC-Antenna,
 StickHub, complex_hierarchy, ecc83-pp, ecc83-pp_v2, interf_u, multichannel_mixer, pic_programmer, sonde xilinx (2).
@@ -92,21 +94,31 @@ Left out:
   case the pour covers less than 30 % of the board, so `fill` was not asked about it, and the pour completes no
   connection that tracks do not also make. Asking `fill` about every layer that should be a pour, from the
   stack-up, closes this gap.
-- **Small shifts:** a layer shifted by 0.05 mm was never caught, 0.1 mm in 6 of 32, 0.2 mm in 14 of 32. Up to
-  that size, pads still cover their positions and holes stay inside their rings: connectivity does not change.
-  Whether such a shift matters depends on the fab's registration tolerance, which the tool does not know.
-  `netcheck` catches a shift once a hole breaks out of its ring (BREAKOUT).
+- **Small shifts:** a layer shifted by 0.05 mm was caught on 2 of 32, 0.1 mm on 11, 0.2 mm on 19. Up to that size,
+  connectivity does not change. `netcheck` catches a shift once a hole breaks out of its ring (BREAKOUT) or a
+  small pad's copper no longer covers it (PAD-PARTIAL; this caught the two 0.05 mm shifts, both on
+  CM5_MINIMA_3, which has 0.2 mm wide pads). Whether a smaller shift matters depends on the fab's registration tolerance, which the tool
+  does not know.
 - **Drill shifted 0.05 to 0.2 mm:** caught through VIA-NO-HOLE on every board that has vias. The 8 misses are on
   the three boards without vias: ecc83-pp and ecc83-pp_v2 at all three sizes, complex_hierarchy at 0.05 and
   0.1 mm (at 0.2 mm a hole breaks out of its ring).
-- **Pad flash missing, 2 of 34 caught:** the clearest blind spot. `netcheck` looks for copper at the pad
-  **centre**. When a track ends on the pad, its end still covers the centre, so the pad looks present although its
-  copper is gone. The 2 caught pads had no track ending on their centre (NO-COPPER).
+- **Pad flash missing: 33 of 34 caught, 2 of 34 with 0.2.3.** This was the clearest blind spot of 0.2.3:
+  `netcheck` looked for copper only at the pad **centre**. When a track ends on the pad, its end still covers the
+  centre, so the pad looked present although its copper was gone. PAD-PARTIAL now measures how much of the pad is
+  covered. The probe is the pad's own shape shrunk to 80 %, at its angle; for custom and trapezoid pads it is a
+  central circle with a radius of a quarter of the pad's smaller side. A pad covered less than 90 % fails. A
+  first version used the central circle for every pad and caught 19 of 34. It missed long, narrow pads
+  (0.2-0.3 mm wide), where the track end covers the small circle completely. The one miss left is a custom pad
+  (JP1.1 of pic_programmer) under a pour: the pour fills it, so its copper is really there.
+- **No false PAD-PARTIAL:** on the 20 public boards unchanged, all 15550 SMD pads (rect 6952, rounded rect 5970,
+  circle 2455, oval 102, custom 71; 140 of them at 45 degrees) are covered completely by their probes.
+  PAD-PARTIAL needs the pad's size, which only the `.kicad_pcb` gives; with `--ipc356` it is not checked.
 
 ## Synthetic board (CI)
 
 `tests/test_benchmark.py` runs the benchmark on the two-layer test board (`tests/synth.py`) in every CI run. It
-asserts that empty layers, 0.5 mm shifts, the wrong drill unit, missing holes and shorts are all FAIL, and that
+asserts that empty layers, 0.5 mm shifts, the wrong drill unit, missing holes, shorts and missing pad flashes are
+all FAIL, and that
 missing files are FAIL or NOT CHECKED. It also checks that the four-layer plane board catches missing pours
 through `fill`. With seed 1 and 5 samples:
 
@@ -114,13 +126,13 @@ through `fill`. With seed 1 and 5 samples:
 |---|---|---|---|---|
 | layer file missing | 2 | 0 | 2 | 0 |
 | layer empty | 2 | 2 | 0 | 0 |
-| layer shifted 0.05 / 0.1 / 0.2 / 0.5 mm | 2 each | 0 / 0 / 1 / 2 | 0 | 2 / 2 / 1 / 0 |
+| layer shifted 0.05 / 0.1 / 0.2 / 0.5 mm | 2 each | 0 / 0 / 2 / 2 | 0 | 2 / 2 / 0 / 0 |
 | drill files missing | 1 | 0 | 1 | 0 |
 | drill in the wrong unit | 1 | 1 | 0 | 0 |
 | drill shifted 0.05 to 0.5 mm | 1 each | 1 each | 0 | 0 |
 | via hole missing | 1 | 1 | 0 | 0 |
 | component hole missing | 2 | 2 | 0 | 0 |
-| pad flash missing | 2 | 0 | 0 | 2 |
+| pad flash missing | 2 | 2 | 0 | 0 |
 | short between neighbouring pads | 5 | 5 | 0 | 0 |
 
 Each edit has its own test (a shift moves X / Y but not the relative arc offsets I / J; removing pours keeps

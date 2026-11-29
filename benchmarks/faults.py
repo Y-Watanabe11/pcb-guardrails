@@ -255,7 +255,7 @@ def _cli(args: list[str]) -> tuple[int, dict | None]:
         return code, (json.loads(js.read_text(encoding="utf-8")) if js.exists() else None)
 
 
-PROBLEM_KEYS = ("opens", "shorts", "no_copper", "breakouts", "vias_without_hole", "tiny_holes")
+PROBLEM_KEYS = ("opens", "shorts", "no_copper", "pad_partial", "breakouts", "vias_without_hole", "tiny_holes")
 
 
 def check(board: Board, fab: Path) -> dict:

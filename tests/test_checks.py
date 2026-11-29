@@ -17,7 +17,7 @@ def run(tmp_path, mutate=(), extra=()):
 def test_clean_board_passes(tmp_path):
     code, r = run(tmp_path)
     assert code == 0
-    assert r["ok"] and r["nets"] == 2 and r["pads"] == 5
+    assert r["ok"] and r["nets"] == 2 and r["pads"] == 5 and r["pad_partial"] == []
     assert {n["net"]: n["status"] for n in r["per_net"]} == {"A": "OK", "B": "OK"}
     assert set(r["per_net"][1]["layers"]) == {"F.Cu", "B.Cu"}  # net B uses both layers through the via
 
@@ -64,6 +64,22 @@ def test_missing_layer_file_cannot_pass(tmp_path, capsys):
     code, _ = run(tmp_path, {"no_bottom"})
     assert code == 2
     assert "only 1 copper layers were found" in capsys.readouterr().err
+
+
+def test_missing_pad_flash_under_a_trace_end_is_partial(tmp_path, capsys):
+    """R1.1's flash is gone, but the trace that ends on its centre still covers the centre: not NO-COPPER."""
+    code, r = run(tmp_path, {"no_pad_flash"})
+    assert code == 1 and not r["no_copper"] and not r["opens"]
+    (p,) = r["pad_partial"]
+    assert p["pad"] == "R1.1" and p["layer"] == "F.Cu" and p["covered"] < 0.6
+    assert "PAD-PARTIAL R1.1" in capsys.readouterr().out
+
+
+def test_missing_pad_flash_in_the_agent_report(tmp_path, capsys):
+    b = make_board(tmp_path, {"no_pad_flash"})
+    code = main(["netcheck", str(b["gerbers"]), "--netlist", str(b["netlist"]), "--pcb", str(b["pcb"]), "--format", "agent"])
+    out = capsys.readouterr().out
+    assert code == 1 and "PAD-PARTIAL" in out and "R1.1" in out
 
 
 def test_shifted_layer_leaves_pads_without_copper(tmp_path):
