@@ -10,7 +10,7 @@ from shapely.ops import unary_union
 sys.path.insert(0, str(Path(__file__).parent.parent / "benchmarks"))
 
 import faults  # noqa: E402
-from pcb_guardrails.gerber import parse_drill, parse_gerber  # noqa: E402
+from pcb_guardrails.gerber import hole_extent, parse_drill, parse_gerber  # noqa: E402
 from synth import _gerber, make_board, make_plane_board  # noqa: E402
 
 ARC = "G75*\nD10*\nX1000000Y0D02*\nG03X0Y1000000I-1000000J0D01*\nG01*\n"
@@ -77,6 +77,30 @@ def test_drill_edits(tmp_path):
     assert [h.xy[0] for h in parse_drill(out)] == pytest.approx([h.xy[0] + 0.2 for h in parse_drill(b["gerbers"] / "board.drl")])
 
 
+def test_drill_tool_edits(tmp_path):
+    b = make_board(tmp_path)
+    text = (b["gerbers"] / "board.drl").read_text()
+    tools = faults.drill_tools(text)
+    assert {t: (v["d_mm"], v["plated"]) for t, v in tools.items()} == {1: (0.3, True), 2: (0.8, True)}
+    out = tmp_path / "o.drl"
+    out.write_text(faults.resize_tool(text, 2, 0.1))
+    assert sorted(round(h.diameter, 4) for h in parse_drill(out)) == [0.3, 0.9, 0.9]
+    out.write_text(faults.flip_plating(text, 1))
+    assert [h.plated for h in parse_drill(out)] == [False, True, True]
+    out.write_text(faults.add_hit(text, 1, (3.5, -2.25)))
+    assert [h.xy for h in parse_drill(out)][-1] == pytest.approx((3.5, -2.25))
+
+
+def test_slot_is_turned_about_its_centre(tmp_path):
+    text = "M48\n; #@! TF.FileFunction,NonPlated,1,2,NPTH\nMETRIC\nT1C0.800\n%\nG90\nT1\nX5.0Y4.6G85X5.0Y5.4\nM30\n"
+    (line,) = faults.slots(text)
+    out = tmp_path / "o.drl"
+    out.write_text(faults.turn_slot(text, line))
+    (h,) = parse_drill(out)
+    c, length, width, direction = hole_extent(h.geom)
+    assert c == pytest.approx((5, 5)) and length == pytest.approx(1.6) and direction % 180 == pytest.approx(0, abs=1e-6)
+
+
 def test_benchmark_on_the_synthetic_boards(tmp_path):
     b = make_board(tmp_path / "two")
     board = faults.Board("two", b["gerbers"], b["netlist"], b["pcb"])
@@ -87,7 +111,8 @@ def test_benchmark_on_the_synthetic_boards(tmp_path):
         got.setdefault(m["fault"], set()).add(m["verdict"])
     # the faults these checks are built for: always caught
     for fault in ("layer empty", "layer shifted 0.5 mm", "drill in the wrong unit", "via hole missing",
-                  "component hole missing", "short between neighbouring pads", "pad flash missing"):
+                  "component hole missing", "short between neighbouring pads", "pad flash missing",
+                  "drill size +0.1 mm", "hole plating swapped", "extra hole"):
         assert got[fault] == {"FAIL"}, fault
     for fault in ("layer file missing", "drill files missing"):
         assert got[fault] <= {"FAIL", "NOT CHECKED"}, fault

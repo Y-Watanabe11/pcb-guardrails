@@ -40,6 +40,16 @@ class Via:
     drill: float
 
 
+@dataclass
+class DesignHole:
+    """A hole the board asks the fab to drill: a via, or the drill of a footprint pad (numbered or not, plated or not)."""
+    what: str                        # "via", "R1.1", "H1 (pad without number)"
+    xy: tuple[float, float]          # centre of the hole, Gerber frame (y up), mm
+    size: tuple[float, float]        # (w, h) in the pad's own frame; a round hole has w == h
+    angle: float                     # orientation of the pad on the board, degrees (Gerber frame, counter-clockwise)
+    plated: bool
+
+
 def read_sexpr(path: str | Path, every: bool = False, **kw):
     """Parse a KiCad S-expression file. Any parse failure becomes UnsupportedInput (exit 2), never a crash:
     a file this tool cannot read must not count as either good or bad."""
@@ -70,8 +80,26 @@ def _reference(fp) -> str:
 
 
 def load_pcb(path: str | Path) -> tuple[list[Pad], list[Via]]:
+    pads, vias, _holes = load_board(path)
+    return pads, vias
+
+
+def _drill(p) -> tuple[float, float] | None:
+    """A pad's ``(drill d)`` or ``(drill oval w h)`` as (w, h); None without a drill."""
+    if not _kids(p, "drill"):
+        return None
+    dr = _kids(p, "drill")[0][1:]
+    nums = [float(v) for v in dr if isinstance(v, (int, float)) and not isinstance(v, bool)]
+    if dr and _S(dr[0]) == "oval" and nums:
+        return nums[0], nums[1] if len(nums) > 1 else nums[0]
+    return (nums[0], nums[0]) if nums else None
+
+
+def load_board(path: str | Path) -> tuple[list[Pad], list[Via], list[DesignHole]]:
+    """Pads with a number (for the netlist), vias, and every hole the board asks for (pads with or without a number,
+    plated or not, and vias)."""
     tree = read_sexpr(path)
-    pads, vias = [], []
+    pads, vias, holes = [], [], []
     for fp in _kids(tree, "footprint") + _kids(tree, "module"):
         ref = _reference(fp)
         at = _kids(fp, "at")[0]
@@ -79,30 +107,33 @@ def load_pcb(path: str | Path) -> tuple[list[Pad], list[Via]]:
         th = math.radians(float(at[3]) if len(at) > 3 else 0.0)
         for p in _kids(fp, "pad"):
             num, kind = str(p[1]), _S(p[2])
-            if kind == "np_thru_hole" or num == "":
-                continue
             a = _kids(p, "at")[0]
             lx, ly = float(a[1]), float(a[2])
             X = x0 + lx * math.cos(th) + ly * math.sin(th)
             Y = y0 - lx * math.sin(th) + ly * math.cos(th)
+            pad_angle = float(a[3]) if len(a) > 3 else 0.0
+            dsize = _drill(p)
+            if kind in ("thru_hole", "np_thru_hole") and dsize and max(dsize) > 0:
+                # The hole is at the pad's position; a drill (offset x y) moves the pad's copper, not the hole. KiCad
+                # 10.0.4 drill files of the public demo boards: 54 pads with an offset, every hole at the pad position.
+                holes.append(DesignHole(f"{ref}.{num}" if num else f"{ref} (pad without number)", (X, -Y), dsize,
+                                        pad_angle, kind == "thru_hole"))
+            if kind == "np_thru_hole" or num == "":
+                continue
             layers = tuple(str(_S(v)) for v in _kids(p, "layers")[0][1:])
             size = tuple(float(v) for v in _kids(p, "size")[0][1:3]) if _kids(p, "size") else None
-            drill = None
-            if _kids(p, "drill"):
-                dr = _kids(p, "drill")[0][1:]
-                if dr and _S(dr[0]) == "oval":
-                    drill = (float(dr[1]), float(dr[2] if len(dr) > 2 and not isinstance(dr[2], list) else dr[1]))
-                elif dr and not isinstance(dr[0], list):
-                    drill = (float(dr[0]), float(dr[0]))
+            drill = dsize
             shape = str(_S(p[3])) if len(p) > 3 and not isinstance(p[3], list) else None
             rr = _kids(p, "roundrect_rratio")
             pads.append(Pad(ref, num, kind, (X, -Y), layers, size, drill, shape=shape,
-                            angle=float(a[3]) if len(a) > 3 else 0.0, rratio=float(rr[0][1]) if rr else None,
+                            angle=pad_angle, rratio=float(rr[0][1]) if rr else None,
                             chamfered=bool(_kids(p, "chamfer_ratio") and _kids(p, "chamfer"))))
     for v in _kids(tree, "via"):
         at = _kids(v, "at")[0]
         vias.append(Via((float(at[1]), -float(at[2])), float(_kids(v, "size")[0][1]), float(_kids(v, "drill")[0][1])))
-    return pads, vias
+        d = vias[-1].drill
+        holes.append(DesignHole("via", vias[-1].xy, (d, d), 0.0, True))
+    return pads, vias, holes
 
 
 def net_tie_groups(fp) -> list[frozenset[str]]:

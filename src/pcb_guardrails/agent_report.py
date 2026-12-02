@@ -111,6 +111,21 @@ def _file_level(rep, r) -> None:
                     [f"at {_xy(v['xy_kicad'])}"],
                     ["the drill file is older than the board", "a separate drill file (blind / buried vias) is not in the folder"],
                     "make sure the drill files come from the same export as the Gerbers; ask the human")
+    why = {"missing": (["the drill file is older than the board", "the hole was deleted from the drill file"],
+                       "has no hole in the drill files"),
+           "plating": (["the tool's plating attribute in the drill file was changed", "PTH and NPTH files mixed up"],
+                       "has a hole of the other plating in the drill files"),
+           "size": (["the drill file is older than the board", "the tool size was edited in the drill file"],
+                    "has a hole of another size in the drill files"),
+           "extra": (["the drill file is older than the board, or from another board", "a hole was added by hand"],
+                     "is a hole of the drill files that the board does not have")}
+    for d in r.drill_mismatch[:MAX_ITEMS]:
+        causes, what = why[d["problem"]]
+        rep.problem("DRILL", f"{name(d['what'])} {what}", [f"at {_xy(d['xy_kicad'])}", f"board: {name(d['design'])}",
+                                                         f"drill files: {name(d['file'])}"],
+                    causes, "re-export the drill files from the same board as the Gerbers; do not edit them; ask the human")
+    if len(r.drill_mismatch) > MAX_ITEMS:
+        rep.warnings.append(f"{len(r.drill_mismatch) - MAX_ITEMS} more DRILL differences (see --json)")
     for b in r.breakouts[:MAX_ITEMS]:
         rep.problem("BREAKOUT", f"plated hole {b['d_mm']} mm only {b['covered']:.0%} covered by copper on {name(b['layer'])}",
                     [f"at {_xy(b['xy_kicad'])}"],
@@ -180,12 +195,19 @@ def render_netcheck(r, files, source: list[str] | None = None) -> str:
                "every net is one piece of copper (OPEN), no two nets share copper (SHORT), every pad has copper (NO-COPPER)",
                "every SMD pad is covered by copper over its shape (PAD-PARTIAL)",
                "plated holes sit inside their copper (BREAKOUT) and every via of the board has a hole (VIA-NO-HOLE)"]
+    if r.drills_compared:
+        checked.append("the drill files have exactly the board's holes: position, size, slot length and direction, "
+                       "plating (DRILL)")
     checked += [f"note: {line}" for line in source or [] if not line.startswith("WARN ")]
     rep.warnings += [line[5:] for line in source or [] if line.startswith("WARN ")]
-    not_checked = ["design rules: trace width, clearance, annular ring, hole sizes (pcb-guardrails dfm --rules <fab rules>)",
+    not_checked = ["design rules: trace width, clearance, annular ring, hole sizes against the fab's limits "
+                   "(pcb-guardrails dfm --rules <fab rules>)",
                    "whether pours cover enough area (pcb-guardrails fill --min LAYER=RATIO)",
                    "solder mask, paste, silkscreen, assembly files (BOM / placement)",
                    "whether the schematic itself is right, or footprints match their datasheets"]
+    if not r.drills_compared:
+        not_checked.insert(0, "whether the drill files have exactly the board's holes and sizes (DRILL needs drill files, "
+                              "--netlist and --pcb)")
     return rep.render(0 if r.ok else 1, checked, not_checked)
 
 

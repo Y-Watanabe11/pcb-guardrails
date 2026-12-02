@@ -20,7 +20,7 @@ from .dnp import run_dnp
 from .fill import run_fill
 from . import freeze as _freeze
 from .gerber import UnsupportedInput, discover
-from .kicad import copper_name, load_footprints, load_net_ties, load_netlist, load_pcb, load_schematic
+from .kicad import copper_name, load_board, load_footprints, load_net_ties, load_netlist, load_pcb, load_schematic
 from .libcheck import Item, Libraries, Vars, load_tables, run_libcheck
 from .parts import load_parts, natural_key
 from .agent_report import name, render_cannot, render_netcheck
@@ -61,6 +61,8 @@ def cmd_netcheck(a) -> int:
         if a.netlist:
             raise UnsupportedInput("give either --ipc356 or --netlist, not both")
         pads, vias, netlist, source, origin = _from_ipc356(a, files)
+        holes = None
+        source.append("drill files not compared with the board's holes (DRILL needs --netlist and --pcb)")
         ties = [(ref[:6], pins) for ref, pins in load_net_ties(a.pcb)] if a.pcb else []
         if not a.pcb:
             source.append("net ties not known (pass --pcb to read them from the board): a bridged solder jumper "
@@ -68,10 +70,10 @@ def cmd_netcheck(a) -> int:
     else:
         if not (a.netlist and a.pcb):
             raise UnsupportedInput("netcheck needs --netlist and --pcb (KiCad), or --ipc356 (any CAD tool)")
-        pads, vias = load_pcb(a.pcb)
+        pads, vias, holes = load_board(a.pcb)
         netlist = load_netlist(a.netlist)
         ties = load_net_ties(a.pcb)
-    r = run_netcheck(files, pads, netlist, clearance_report=a.clearance_report, net_ties=ties, vias=vias)
+    r = run_netcheck(files, pads, netlist, clearance_report=a.clearance_report, net_ties=ties, vias=vias, holes=holes)
     if a.ipc356:
         from .ipc356 import same_pad_shorts
         r.shorts, warn = same_pad_shorts(r.shorts, origin)
@@ -122,6 +124,7 @@ def _print_netcheck_text(r, files, nets_label="schematic nets") -> None:
     print(f"pads {r.pads}, {nets_label} with pads {r.nets}, copper layers {len(files.copper)}, drill files {len(files.drills)}")
     print(f"OPEN {len(r.opens)} / SHORT {len(r.shorts)} / NO-COPPER {len(r.no_copper)} / PAD-PARTIAL {len(r.pad_partial)} / "
           f"BREAKOUT {len(r.breakouts)} / VIA-NO-HOLE {len(r.vias_without_hole)} / "
+          f"DRILL {len(r.drill_mismatch) if r.drills_compared else 'not compared'} / "
           f"pads of parts not in the schematic {len(r.not_in_netlist)} / copper islands without pads {len(r.islands)}")
     for o in r.opens:
         print(f"  OPEN  {o['net']}: " + " | ".join(", ".join(g) for g in o["groups"]))
@@ -138,6 +141,12 @@ def _print_netcheck_text(r, files, nets_label="schematic nets") -> None:
         print(f"  VIA-NO-HOLE via{size} at {v['xy_kicad']} in the board data has no plated hole in the drill files")
     if len(r.vias_without_hole) > 10:
         print(f"  VIA-NO-HOLE ... {len(r.vias_without_hole) - 10} more")
+    words = {"missing": "has no hole in the drill files", "plating": "has a hole of the other plating",
+             "size": "has a hole of another size", "extra": "is not a hole of the board"}
+    for d in r.drill_mismatch[:10]:
+        print(f"  DRILL {d['what']} at {d['xy_kicad']} {words[d['problem']]}: board {d['design']}, drill files {d['file']}")
+    if len(r.drill_mismatch) > 10:
+        print(f"  DRILL ... {len(r.drill_mismatch) - 10} more")
     for b in r.breakouts[:10]:
         print(f"  BREAKOUT {b['layer']}: plated hole {b['d_mm']} mm at {b['xy_kicad']} only {b['covered']:.0%} covered by copper")
     if len(r.breakouts) > 10:

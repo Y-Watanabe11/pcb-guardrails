@@ -17,10 +17,24 @@ under **Changed**.
   so it was not NO-COPPER); the benchmark had missed 32 of 34 such mutants. No PAD-PARTIAL on any of the 15550 SMD
   pads of the 20 public KiCad boards. Pads read from the board now carry their shape and angle. Not checked with
   `--ipc356` (no pad sizes are read from the IPC file).
+- `netcheck` DRILL: the drill files must have exactly the holes of the `.kicad_pcb` (vias, and the drills of all
+  footprint pads, numbered or not, plated or not). A hole is found by its centre (within 0.01 mm); its size, a slot's
+  length and direction, and its plating must then match within 0.005 mm (KiCad writes tool sizes rounded to 1 um in
+  mm, 2.54 um in inch). Reported: a hole of another size or plating, a pad or mounting hole with no hole, and a hole the
+  board does not have. A wrong tool size, an unplated hole made plated and a missing mounting hole passed before. No
+  DRILL on the 13764 holes of the 20 public KiCad boards (10342 vias, 131 slots, 78 unplated holes, 54 pads with a
+  drill offset). Not checked with `--ipc356`.
+- Benchmark: drill faults inside the files (a tool 0.1 mm too large, a tool's plating swapped, a slot turned 90
+  degrees, an unplated hole missing, a hole added), drawn after the earlier faults so those keep their samples. On
+  the 12 public boards (717 mutants) 0.2.3 misses 220, main before DRILL 177, with DRILL 70; every fault inside the
+  drill files is caught (245 of 245).
 
 ### Changed
 
-- `netcheck` can exit 1 on PAD-PARTIAL; the summary line and JSON have a PAD-PARTIAL count / `pad_partial` list.
+- `netcheck` can exit 1 on PAD-PARTIAL and DRILL; the summary line and JSON have PAD-PARTIAL and DRILL counts /
+  `pad_partial`, `drill_mismatch` lists and `drills_compared`.
+- A drill file written as Gerber X2: the diameter of a slot at an angle is its width (was: the smaller side of its
+  bounding box, too large).
 
 ## [0.2.3] — 2026-11-28
 

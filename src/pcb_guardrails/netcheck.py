@@ -4,6 +4,8 @@
     SHORT  one piece of copper carrying pads of two or more schematic nets
     NO-COPPER  a pad with no copper under it in the fab files (missing layer, shifted export, deleted pad)
     PAD-PARTIAL  an SMD pad only partly covered by copper: its flash is gone and a track end remains
+    DRILL  a hole of the drill files that differs from the board: wrong size or slot, wrong plating, a pad or
+           mounting hole without its hole, or a hole the board does not have
 
 Plated holes join copper on the layers their drill file names (``TF.FileFunction,Plated,1,2,Blind``): every layer
 for a through hole, only the stated pair for a blind or buried via. The CAD tool's own connectivity engine is never
@@ -14,13 +16,15 @@ from __future__ import annotations
 import collections
 from dataclasses import dataclass, field
 
+import math
+
 from shapely.affinity import rotate, scale, translate
 from shapely.geometry import LineString, Point, box
 from shapely.ops import unary_union
 from shapely.strtree import STRtree
 
-from .gerber import FabFiles, Hole, UnsupportedInput, parse_drill, parse_gerber
-from .kicad import Netlist, Pad, copper_name
+from .gerber import FabFiles, Hole, UnsupportedInput, hole_extent, parse_drill, parse_gerber
+from .kicad import DesignHole, Netlist, Pad, copper_name
 
 
 VIA_HOLE_TOL_MM = 0.01   # a via and its drill hit: same position within the drill file's resolution (inch: 2.54 um)
@@ -30,6 +34,11 @@ MIN_HOLE_MM = 0.01   # plated holes below this (KiCad writes T1C0.000 for a 0.00
 # known shape, as from IPC-D-356) get a circle of radius min(width, height) / 4, which fits inside any of them.
 # On the 20 public KiCad boards (15550 SMD pads, 2 to 12 copper layers, 140 of them at 45 degrees), copper
 # covered every probe completely.
+# A hole of the drill files matches a hole of the board when its centre is within VIA_HOLE_TOL_MM; its size (and a
+# slot's length and direction) must then agree within DRILL_SIZE_TOL_MM. KiCad 10.0.4 writes tool sizes in mm with
+# three decimals (rounding up to 0.5 um) or in inch with four (up to 1.3 um); the design value is what the fab drills,
+# so anything larger than this rounding is a different hole.
+DRILL_SIZE_TOL_MM = 0.005
 PAD_PROBE_SCALE = 0.8
 PAD_PROBE_FRACTION = 0.25
 PAD_MIN_COVERED = 0.9
@@ -165,15 +174,17 @@ class NetcheckResult:
     breakouts: list[dict]
     vias_without_hole: list[dict]
     pad_partial: list[dict]
+    drill_mismatch: list[dict]
     not_in_netlist: list[str]
     islands: list[dict]
     per_net: list[dict]
     clearance: dict[str, dict]
+    drills_compared: bool = False   # DRILL ran: holes of the board were known (.kicad_pcb) and drill files were given
 
     @property
     def ok(self) -> bool:
         return not (self.opens or self.shorts or self.no_copper or self.breakouts or self.vias_without_hole
-                    or self.pad_partial)
+                    or self.pad_partial or self.drill_mismatch)
 
     def to_dict(self) -> dict:
         return {"ok": self.ok, **{k: v for k, v in self.__dict__.items()}}
@@ -245,11 +256,80 @@ def pad_coverage(cu: Copper, pad: Pad) -> tuple[str, float] | None:
     return layer, (unary_union(near).intersection(probe).area / probe.area if near else 0.0)
 
 
+def hole_shape(h: Hole) -> tuple[tuple[float, float], float, float, float]:
+    """(centre, length, width, direction in degrees) of a hole of the drill files; a round hole has length == width.
+    The width is the tool's diameter."""
+    if h.geom.is_empty or h.geom.geom_type != "Polygon":   # a zero-size tool
+        return h.xy, h.diameter, h.diameter, 0.0
+    c, length, _width, direction = hole_extent(h.geom)
+    return c, max(length, h.diameter), h.diameter, direction
+
+
+def _describe(length: float, width: float, plated: bool) -> str:
+    size = f"{width:.3f} mm" if abs(length - width) <= DRILL_SIZE_TOL_MM else f"{length:.3f} x {width:.3f} mm slot"
+    return f"{size}, {'plated' if plated else 'not plated'}"
+
+
+def compare_drills(holes: list[Hole], design: list[DesignHole]) -> list[dict]:
+    """Every hole of the board against the drill files, and back. A hole is found by its centre (VIA_HOLE_TOL_MM); it
+    must then have the board's size, slot length and direction (DRILL_SIZE_TOL_MM), and plating. Vias without any hole
+    are left to VIA-NO-HOLE."""
+    shapes = [hole_shape(h) for h in holes]
+    tree = STRtree([Point(s[0]) for s in shapes]) if holes else None
+    used = set()
+    out = []
+
+    def entry(problem, what, xy, design_s, file_s):
+        return {"problem": problem, "what": what, "xy_kicad": [round(xy[0], 3), round(-xy[1], 3)],
+                "design": design_s, "file": file_s}
+
+    for d in design:
+        w, hgt = d.size
+        d_len, d_wid = max(w, hgt), min(w, hgt)
+        d_dir = d.angle + (0.0 if w >= hgt else 90.0)
+        want = _describe(d_len, d_wid, d.plated)
+        pt = Point(d.xy)
+        near = [] if tree is None else [int(i) for i in tree.query(pt.buffer(VIA_HOLE_TOL_MM))
+                                        if Point(shapes[int(i)][0]).distance(pt) <= VIA_HOLE_TOL_MM]
+        used.update(near)
+        if not near:
+            if d.what != "via":
+                out.append(entry("missing", d.what, d.xy, want, "no hole"))
+            continue
+
+        def off(i):   # how far the hole of the file is from the board's: size, length, and the ends of a slot
+            _c, ln, wd, dr = shapes[i]
+            turn = abs(math.sin(math.radians(dr - d_dir))) * (d_len - d_wid) / 2 if d_len - d_wid > DRILL_SIZE_TOL_MM else 0.0
+            return max(abs(wd - d_wid), abs(ln - d_len), turn)
+
+        same = [i for i in near if holes[i].plated == d.plated]
+        if not same:
+            i = near[0]
+            out.append(entry("plating", d.what, d.xy, want, _describe(shapes[i][1], shapes[i][2], holes[i].plated)))
+            continue
+        i = min(same, key=off)
+        if off(i) > DRILL_SIZE_TOL_MM:
+            _c, ln, wd, dr = shapes[i]
+            got = _describe(ln, wd, holes[i].plated)
+            if got == want:   # same size, turned
+                got += f", turned to {dr % 180:.0f} degrees instead of {d_dir % 180:.0f}"
+            out.append(entry("size", d.what, d.xy, want, got))
+    for i, h in enumerate(holes):
+        if i not in used:
+            out.append(entry("extra", f"hole in {h.source}", shapes[i][0], "no hole",
+                             _describe(shapes[i][1], shapes[i][2], h.plated)))
+    order = {"missing": 0, "plating": 1, "size": 2, "extra": 3}
+    return sorted(out, key=lambda e: (order[e["problem"]], e["what"], e["xy_kicad"]))
+
+
 def run_netcheck(files: FabFiles, pads: list[Pad], netlist: Netlist,
                  clearance_report: float = 0.2, net_ties: list[tuple[str, frozenset[str]]] = (),
-                 vias: list | None = None) -> NetcheckResult:
+                 vias: list | None = None, holes: list[DesignHole] | None = None) -> NetcheckResult:
     """``vias``: the board's vias (positions from the .kicad_pcb); each must have a plated hole in the drill files.
     A missing stitching via changes no connectivity, so OPEN cannot catch it.
+
+    ``holes``: every hole of the board (from the .kicad_pcb); the drill files must have exactly these (DRILL).
+    None skips the comparison (IPC-D-356 gives no hole sizes for every hole, and no unplated holes).
 
     ``net_ties``: (reference, pad numbers) groups of net-tie footprints (bridged solder jumpers, star-ground ties).
     Copper joining the schematic nets of one group is intended and reported as a tie, not a SHORT."""
@@ -396,6 +476,8 @@ def run_netcheck(files: FabFiles, pads: list[Pad], netlist: Netlist,
         near = [] if hole_tree is None else list(hole_tree.query(pt.buffer(VIA_HOLE_TOL_MM)))
         if not any(Point(plated[int(i)].xy).distance(pt) <= VIA_HOLE_TOL_MM for i in near):
             vias_without_hole.append({"xy_kicad": [round(v.xy[0], 3), round(-v.xy[1], 3)], "drill_mm": v.drill})
+    drill_mismatch = compare_drills(cu.holes, holes) if holes is not None and files.drills else []
     return NetcheckResult(len(pads), len(net_clusters), opens, shorts, no_copper, ties, tiny,
                           sorted(pinless_joined, key=lambda d: d["pad"]), breakouts, vias_without_hole,
-                          sorted(pad_partial, key=lambda d: d["pad"]), not_in_netlist, islands, per_net, clearance)
+                          sorted(pad_partial, key=lambda d: d["pad"]), drill_mismatch, not_in_netlist, islands, per_net, clearance,
+                          drills_compared=holes is not None and bool(files.drills))

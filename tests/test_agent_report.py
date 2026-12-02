@@ -73,8 +73,10 @@ def test_root_cause_comes_first(tmp_path, capsys):
         drl = b["gerbers"] / "board.drl"
         drl.write_text(drl.read_text().replace("T1C0.300", "T1C0.000"))
     code, out = agent(tmp_path, capsys, extra=[zero_drill])
-    problems = [l for l in out.splitlines() if l.startswith((" 1. ", " 2. "))]
-    assert code == 1 and problems[0].startswith(" 1. [TINY-HOLES]") and problems[1].startswith(" 2. [OPEN] net «B»")
+    problems = [l for l in out.splitlines() if l.startswith((" 1. ", " 2. ", " 3. "))]
+    assert code == 1 and problems[0].startswith(" 1. [TINY-HOLES]")
+    assert problems[1].startswith(" 2. [DRILL] «via» has a hole of another size")   # 0.000 in the file, 0.3 on the board
+    assert problems[2].startswith(" 3. [OPEN] net «B»")
     assert "a via on this net with no usable drill" in out
 
 

@@ -103,6 +103,19 @@ Not checked: `constraints` (written by a newer KiCad than 10.0.4; the board did 
 schematic). The largest boards took 92 s (jetson, 10 layers, 4771 pads) and 106 s (vme-wren, 12 layers, 6875 pads)
 for `netcheck`.
 
+## DRILL: the drill files against the board's holes (2026-11-29)
+
+`netcheck` DRILL compares every hole of the `.kicad_pcb` (vias and the drills of all footprint pads) with the drill
+files. On the 20 boards as exported (default Excellon), 13764 holes (10342 vias, 3214 round plated pad holes, 130
+plated and 1 unplated slot, 77 unplated round holes) were all found with their size, slot length and direction, and
+plating: no DRILL on any board. On CM5_MINIMA_3 and video, every drill export option of step 3 (inch, leading or
+trailing zeros suppressed, separate PTH / NPTH files, routed slots, Gerber X2 drill files) gives the same result; the
+minimal header is exit 2 as before (no plating stated).
+
+Found on the way: 54 pads (complex_hierarchy, RoyalBlue54L-Feather) have a drill offset, `(drill 0.75 (offset 0
+0.4))`. A first version placed the hole at the pad position plus the offset and reported all 54 as missing; the drill
+files have every one of these holes at the pad position. KiCad's offset moves the pad's copper, not the hole.
+
 ## Remaining conservative simplifications
 
 - `wrongnet` takes chamfered corners and trapezoids as full rectangles: it may over-report contact on those pads,

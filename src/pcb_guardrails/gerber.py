@@ -432,6 +432,24 @@ def parse_drill(path: str | Path) -> list[Hole]:
     return holes
 
 
+def hole_extent(g) -> tuple[tuple[float, float], float, float, float]:
+    """(centre, length, width, direction in degrees) of a drilled hole or slot drawn as a polygon (a circle, or a
+    stroke with round ends). The farthest vertex from the centre is a slot's tip (or any point of a circle); a slot's
+    straight sides give its width. A circle's width is taken from its bounding box, which its vertices at 0 and 90
+    degrees reach exactly."""
+    c = g.centroid
+    pts = list(g.exterior.coords)
+    far = max(pts, key=lambda q: (q[0] - c.x) ** 2 + (q[1] - c.y) ** 2)
+    r_far = math.hypot(far[0] - c.x, far[1] - c.y)
+    r_near = g.exterior.distance(c)
+    n = max(len(pts) - 1, 3)
+    if r_far - r_near <= r_far * (1 - math.cos(math.pi / n)) + 1e-6:   # a circle: a regular polygon's sides sit this far in
+        x0, y0, x1, y1 = g.bounds
+        d = min(x1 - x0, y1 - y0)
+        return (c.x, c.y), d, d, 0.0
+    return (c.x, c.y), 2 * r_far, 2 * r_near, math.degrees(math.atan2(far[1] - c.y, far[0] - c.x))
+
+
 def _parse_gerber_drill(path: Path) -> list[Hole]:
     """A drill file written as Gerber X2: each flash is a hole, each stroke a routed slot."""
     layer = parse_gerber(path)
@@ -442,9 +460,8 @@ def _parse_gerber_drill(path: Path) -> list[Hole]:
     span = layer_span(ff)
     holes = []
     for g in layer.objects:
-        x0, y0, x1, y1 = g.bounds
-        c = g.centroid
-        holes.append(Hole(g, round(min(x1 - x0, y1 - y0), 4), plated, (c.x, c.y), span, path.name))
+        c, _length, width, _dir = hole_extent(g)
+        holes.append(Hole(g, round(width, 4), plated, c, span, path.name))
     return holes
 
 

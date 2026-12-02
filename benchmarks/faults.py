@@ -2,7 +2,8 @@
 
 Each mutant is a copy of a board's fab folder (Gerber + Excellon, as exported) with exactly one fault written into
 the files: a copper layer file missing or empty, the pours of a layer gone, a layer or the drill shifted, one hole
-missing, the drill read in the wrong unit, a short between two neighbouring pads, a pad flash missing. Every
+missing, the drill read in the wrong unit, a drill tool of the wrong size, a hole's plating swapped, a slot turned,
+a hole added, a short between two neighbouring pads, a pad flash missing. Every
 mutant is a defect by construction: the fab would build something other than the design. ``netcheck`` (and
 ``fill``, for layers that are planes in the clean board) then runs on the mutant, and the result is counted as
 
@@ -36,7 +37,7 @@ from pathlib import Path
 
 from pcb_guardrails.cli import main as cli_main
 from pcb_guardrails.fill import run_fill
-from pcb_guardrails.gerber import discover
+from pcb_guardrails.gerber import discover, parse_drill
 from pcb_guardrails.kicad import copper_name, load_net_ties, load_netlist, load_pcb
 
 SHIFTS_MM = (0.05, 0.1, 0.2, 0.5)
@@ -46,6 +47,8 @@ PLANE_MIN_COVERAGE = 0.30
 PLANE_MIN_FRACTION = 0.5
 SHORT_WIDTH_MM = 0.1
 SHORT_CANDIDATES = 50   # shorts are drawn between pads among the closest pairs of different nets
+TOOL_DELTA_MM = 0.1     # a drill tool written this much larger than the board's hole
+EXTRA_HOLE_CLEAR_MM = 1.0   # an added hole keeps this far from every hole of the board
 
 
 # ----------------------------------------------------------------------------- text-level edits
@@ -149,6 +152,82 @@ def drill_hits(text: str) -> list[DrillHit]:
     return hits
 
 
+def _excellon_unit(text: str) -> float:
+    """mm per file unit of a decimal Excellon file."""
+    return 25.4 if re.search(r"(?m)^INCH", text.split("%")[0]) else 1.0
+
+
+def drill_tools(text: str) -> dict[int, dict]:
+    """Tools of a decimal Excellon file that have hits or slots: {tool: {"d_mm", "plated", "line", "attr_line"}}, with
+    plating from KiCad's ``TA.AperFunction`` comment before each tool (None without one)."""
+    unit = _excellon_unit(text)
+    tools, pending, cur, used = {}, None, None, set()
+    for i, line in enumerate(text.splitlines()):
+        s = line.strip()
+        m = re.match(r";\s*#@!\s*TA\.AperFunction,(Plated|NonPlated),", s)
+        if m:
+            pending = (i, m.group(1) == "Plated")
+            continue
+        m = re.match(r"^T(\d+)C([\d.]+)", s)
+        if m:
+            tools[int(m.group(1))] = {"d_mm": float(m.group(2)) * unit, "line": i,
+                                      "plated": pending[1] if pending else None, "attr_line": pending[0] if pending else None}
+            pending = None
+            continue
+        m = re.match(r"^T(\d+)$", s)
+        if m:
+            cur = int(m.group(1))
+            continue
+        if cur in tools and re.match(r"^X[-+]?[\d.]+Y", s):
+            used.add(cur)
+    return {t: v for t, v in tools.items() if t in used}
+
+
+def resize_tool(text: str, tool: int, delta_mm: float) -> str:
+    """Tool ``tool`` drawn ``delta_mm`` larger: every hole and slot of that tool changes size."""
+    unit = _excellon_unit(text)
+
+    def grow(m):
+        return f"{m.group(1)}{float(m.group(2)) + delta_mm / unit:.4f}"
+    return re.sub(rf"(?m)^(T{tool}C)([\d.]+)", grow, text, count=1)
+
+
+def flip_plating(text: str, tool: int) -> str | None:
+    """Tool ``tool`` with its KiCad plating attribute swapped (Plated <-> NonPlated); None without an attribute."""
+    t = drill_tools(text).get(tool)
+    if not t or t["attr_line"] is None:
+        return None
+    lines = text.splitlines(keepends=True)
+    a = lines[t["attr_line"]]
+    lines[t["attr_line"]] = (a.replace("NonPlated,NPTH", "Plated,PTH") if "NonPlated" in a
+                             else a.replace("Plated,PTH", "NonPlated,NPTH"))
+    return "".join(lines)
+
+
+def slots(text: str) -> list[int]:
+    """Line numbers of G85 slots (``X..Y..G85X..Y..``)."""
+    return [i for i, line in enumerate(text.splitlines()) if re.match(r"^X[-+]?[\d.]+Y[-+]?[\d.]+G85X", line.strip())]
+
+
+def turn_slot(text: str, line: int) -> str:
+    """The G85 slot on ``line`` turned 90 degrees about its centre."""
+    lines = text.splitlines(keepends=True)
+    x1, y1, x2, y2 = (float(v) for v in re.match(r"^X([-+]?[\d.]+)Y([-+]?[\d.]+)G85X([-+]?[\d.]+)Y([-+]?[\d.]+)",
+                                                  lines[line].strip()).groups())
+    cx, cy, hx, hy = (x1 + x2) / 2, (y1 + y2) / 2, (x2 - x1) / 2, (y2 - y1) / 2
+    lines[line] = f"X{cx + hy:.4f}Y{cy - hx:.4f}G85X{cx - hy:.4f}Y{cy + hx:.4f}\n"
+    return "".join(lines)
+
+
+def add_hit(text: str, tool: int, xy: tuple[float, float]) -> str:
+    """One more hit of ``tool`` at xy (mm, file frame), just before the end of the file (M30)."""
+    unit = _excellon_unit(text)
+    i = text.rfind("M30")
+    if i < 0:
+        raise ValueError("no M30 in the drill file")
+    return text[:i] + f"T{tool}\nX{xy[0] / unit:.4f}Y{xy[1] / unit:.4f}\n" + text[i:]
+
+
 def shift_excellon(text: str, dx: float, dy: float) -> str:
     def move(m):
         return f"X{float(m.group(1)) + dx:.4f}Y{float(m.group(2)) + dy:.4f}"
@@ -200,14 +279,54 @@ def mutants(board: Board, samples: int, rng: random.Random) -> list[Mutant]:
             add("drill in the wrong unit", p.name, [(p.name, re.sub(r"(?m)^METRIC", "INCH", text))])
         for s in SHIFTS_MM:
             add(f"drill shifted {s} mm", p.name, [(p.name, shift_excellon(text, s, 0.0))])
-    for kind, want in (("via hole missing", True), ("component hole missing", False)):
-        pool = [(p, text, h) for p, text in drills for h in drill_hits(text) if h.plated and h.via == want]
+    def drop_hits(kind, pick):
+        pool = [(p, text, h) for p, text in drills for h in drill_hits(text) if pick(h)]
         for p, text, h in rng.sample(pool, min(samples, len(pool))):
             lines = text.splitlines(keepends=True)
             add(kind, f"{p.name} line {h.line + 1}: {lines[h.line].strip()}", [(p.name, "".join(lines[:h.line] + lines[h.line + 1:]))])
+
+    drop_hits("via hole missing", lambda h: h.plated and h.via)
+    drop_hits("component hole missing", lambda h: h.plated and not h.via)
     if board.pcb and board.netlist:
         out += _pad_mutants(board, files, samples, rng)
+    # drawn last, so the samples above stay those of the first published run (same seed, same mutants)
+    drop_hits("unplated hole missing", lambda h: not h.plated)
+    tools = [(p, text, t, v) for p, text in drills for t, v in sorted(drill_tools(text).items())]
+    for p, text, t, v in rng.sample(tools, min(samples, len(tools))):
+        add(f"drill size +{TOOL_DELTA_MM} mm", f"{p.name} T{t} ({v['d_mm']:.3f} mm)", [(p.name, resize_tool(text, t, TOOL_DELTA_MM))])
+    attributed = [x for x in tools if x[3]["attr_line"] is not None]
+    for p, text, t, v in rng.sample(attributed, min(samples, len(attributed))):
+        add("hole plating swapped", f"{p.name} T{t} ({'plated' if v['plated'] else 'not plated'})",
+            [(p.name, flip_plating(text, t))])
+    pool = [(p, text, i) for p, text in drills for i in slots(text)]
+    for p, text, i in rng.sample(pool, min(samples, len(pool))):
+        add("slot turned 90 degrees", f"{p.name} line {i + 1}", [(p.name, turn_slot(text, i))])
+    _extra_holes(drills, samples, rng, add)
     return out
+
+
+def _extra_holes(drills, samples: int, rng: random.Random, add) -> None:
+    """Holes the board does not have: a hit of an existing tool at a random point inside the area of the holes, at
+    least EXTRA_HOLE_CLEAR_MM from every hole."""
+    for p, text in drills:
+        tools = drill_tools(text)
+        if not tools:
+            continue
+        with tempfile.TemporaryDirectory() as t:
+            f = Path(t) / p.name
+            f.write_text(text, encoding="utf-8")
+            pts = [h.xy for h in parse_drill(f)]
+        x0, x1 = min(x for x, _ in pts), max(x for x, _ in pts)
+        y0, y1 = min(y for _, y in pts), max(y for _, y in pts)
+        made, tries = 0, 0
+        while made < samples and tries < 1000:
+            tries += 1
+            xy = (rng.uniform(x0, x1), rng.uniform(y0, y1))
+            if all((xy[0] - a) ** 2 + (xy[1] - b) ** 2 >= EXTRA_HOLE_CLEAR_MM ** 2 for a, b in pts):
+                t_ = rng.choice(sorted(tools))
+                add("extra hole", f"{p.name} T{t_} ({tools[t_]['d_mm']:.3f} mm) at ({xy[0]:.2f}, {xy[1]:.2f})",
+                    [(p.name, add_hit(text, t_, (xy[0], xy[1])))])
+                made += 1
 
 
 def _pad_mutants(board: Board, files, samples: int, rng: random.Random) -> list[Mutant]:
@@ -255,7 +374,8 @@ def _cli(args: list[str]) -> tuple[int, dict | None]:
         return code, (json.loads(js.read_text(encoding="utf-8")) if js.exists() else None)
 
 
-PROBLEM_KEYS = ("opens", "shorts", "no_copper", "pad_partial", "breakouts", "vias_without_hole", "tiny_holes")
+PROBLEM_KEYS = ("opens", "shorts", "no_copper", "pad_partial", "breakouts", "vias_without_hole", "drill_mismatch",
+                "tiny_holes")
 
 
 def check(board: Board, fab: Path) -> dict:
