@@ -76,7 +76,7 @@ pip install pcb-guardrails
 Or a tagged release from GitHub:
 
 ```bash
-pip install "git+https://github.com/Y-Watanabe11/pcb-guardrails@v0.2.3"
+pip install "git+https://github.com/Y-Watanabe11/pcb-guardrails@v0.2.4"
 ```
 
 From a clone, for development:
@@ -278,7 +278,7 @@ every fault inside the drill files (wrong unit, wrong tool size, swapped plating
 shifts up to 0.2 mm mostly pass because connectivity does not change. The benchmark found two blind spots of 0.2.3
 and closed them: an SMD pad whose flash is missing while a track still ends on it passed in 32 of 34 cases
 (PAD-PARTIAL now catches 33), and a drill tool of the wrong size passed in 53 of 53 (DRILL now catches all). In all,
-0.2.3 misses 220 of the 717 mutants and main 70. See
+0.2.3 misses 220 of the 717 mutants and 0.2.4 misses 70. See
 [`docs/benchmark.md`](https://github.com/Y-Watanabe11/pcb-guardrails/blob/main/docs/benchmark.md); a smaller run on
 the synthetic test board is part of CI.
 

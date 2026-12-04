@@ -3,7 +3,7 @@
 Exit codes are part of the interface (0 pass, 1 fail, 2 not checked); every change to what they mean is listed
 under **Changed**.
 
-## [Unreleased]
+## [0.2.4] — 2026-12-04
 
 ### Added
 
@@ -26,7 +26,7 @@ under **Changed**.
   drill offset). Not checked with `--ipc356`.
 - Benchmark: drill faults inside the files (a tool 0.1 mm too large, a tool's plating swapped, a slot turned 90
   degrees, an unplated hole missing, a hole added), drawn after the earlier faults so those keep their samples. On
-  the 12 public boards (717 mutants) 0.2.3 misses 220, main before DRILL 177, with DRILL 70; every fault inside the
+  the 12 public boards (717 mutants) 0.2.3 misses 220, 0.2.4 70; every fault inside the
   drill files is caught (245 of 245).
 
 ### Changed
@@ -35,6 +35,7 @@ under **Changed**.
   `pad_partial`, `drill_mismatch` lists and `drills_compared`.
 - A drill file written as Gerber X2: the diameter of a slot at an angle is its width (was: the smaller side of its
   bounding box, too large).
+- The skill asks for `pcb-guardrails` 0.2.4 or later (PAD-PARTIAL and DRILL close false passes of 0.2.3).
 
 ## [0.2.3] — 2026-11-28
 
