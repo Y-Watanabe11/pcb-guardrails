@@ -76,7 +76,7 @@ pip install pcb-guardrails
 Or a tagged release from GitHub:
 
 ```bash
-pip install "git+https://github.com/Y-Watanabe11/pcb-guardrails@v0.2.4"
+pip install "git+https://github.com/Y-Watanabe11/pcb-guardrails@v0.3.0"
 ```
 
 From a clone, for development:
@@ -291,10 +291,10 @@ shifts up to 0.2 mm mostly pass because connectivity does not change. The benchm
 and closed them: an SMD pad whose flash is missing while a track still ends on it passed in 32 of 34 cases
 (PAD-PARTIAL now catches 33), and a drill tool of the wrong size passed in 53 of 53 (DRILL now catches all). In all,
 0.2.3 misses 220 of the 717 mutants and 0.2.4 misses 70. Faults in the solder mask and paste files add 372 mutants,
-all passed by 0.2.4, which does not read those files. MASK and PASTE catch every deleted opening or aperture, added
-paste, swapped side, shifted mask, missing file of one side and mask file used as paste (305), and 37 of 48 paste
-shifts; the 11 smaller paste shifts pass, and so do the 19 mutants with both files of a kind deleted, which are
-reported as not compared. See
+all passed by 0.2.4, which does not read those files. MASK and PASTE (0.3.0) catch every deleted opening or
+aperture, added paste, swapped side, shifted mask, missing file of one side and mask file used as paste (305), and
+37 of 48 paste shifts; the 11 smaller paste shifts pass, and so do the 19 mutants with both files of a kind deleted,
+which are reported as not compared. See
 [`docs/benchmark.md`](https://github.com/Y-Watanabe11/pcb-guardrails/blob/main/docs/benchmark.md); a smaller run on
 the synthetic test board is part of CI.
 
@@ -306,8 +306,8 @@ the synthetic test board is part of CI.
   KiCad's public demo boards.
 - Next: IPC-D-356 files from other CAD tools (only KiCad's have been tried); `--format agent` for every command;
   speed on large boards (minutes for 5000+ pads).
-- v0.3: assembly — JLCPCB BOM/CPL helpers and per-part rotation offsets, 1:1 footprint print templates,
-  headless LTspice batch runs.
+- v0.3: solder mask and paste files against the board's pads (MASK and PASTE, done in 0.3.0); assembly — JLCPCB
+  BOM/CPL helpers and per-part rotation offsets, 1:1 footprint print templates, headless LTspice batch runs.
 
 Related: [FabGate](https://pypi.org/project/fabgate/) wraps KiCad's DRC and schematic parity in a scored gate and
 checks that a fab package has its files; pcb-guardrails checks what is in those files. See
@@ -334,7 +334,7 @@ checks that a fab package has its files; pcb-guardrails checks what is in those 
   ずれはすべて検出。見逃す場合も数字で公開しています（`docs/benchmark.md`）。ベンチマークで見つかった死角
   （パッドの銅が消えても配線の端が残ると合格、ドリルの穴径が違っても合格）は PAD-PARTIAL と DRILL で塞ぎ、
   見逃しは 0.2.3 の 220 件から 70 件に。マスクとペーストのファイルの故障 372 件は、0.2.4 ではすべて見逃し
-  （ファイルを読んでいない）でしたが、MASK と PASTE で 342 件を検出します。
+  （ファイルを読んでいない）でしたが、0.3.0 の MASK と PASTE で 342 件を検出します。
 - インストール: `pip install pcb-guardrails`
 
 ## Citing

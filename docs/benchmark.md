@@ -13,8 +13,8 @@ by construction: the fab would build something other than the design. The result
 FAIL and NOT CHECKED both keep a bad board from being reported as passing; MISSED is the number that matters.
 
 Date: 2026-11-29. pcb-guardrails 0.2.3 and 0.2.4, which adds PAD-PARTIAL and DRILL (see below; the MISSED
-column is 0.2.4). Seed 1, 5 random samples per class and board. Mask and paste faults: 2026-12-09, with MASK and
-PASTE (not released yet; see [Mask and paste](#mask-and-paste-2026-12-09)).
+column is 0.2.4). Seed 1, 5 random samples per class and board. Mask and paste faults: 2026-12-09, with 0.3.0,
+which adds MASK and PASTE (see [Mask and paste](#mask-and-paste-2026-12-09)).
 
 ## Faults
 
@@ -157,7 +157,7 @@ Left out:
 
 ### Mask and paste (2026-12-09)
 
-The same 12 boards, files and seed, with MASK and PASTE (the branch after 0.2.4) and the mask and paste faults. The
+The same 12 boards, files and seed, with 0.3.0 (MASK and PASTE) and the mask and paste faults. The
 717 earlier mutants were drawn again unchanged and gave the same verdicts (70 MISSED). The new faults add 372:
 
 | Fault | Mutants | FAIL | NOT CHECKED | MISSED |

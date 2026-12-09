@@ -3,7 +3,7 @@
 Exit codes are part of the interface (0 pass, 1 fail, 2 not checked); every change to what they mean is listed
 under **Changed**.
 
-## [Unreleased]
+## [0.3.0] — 2026-12-09
 
 ### Added
 
@@ -38,6 +38,7 @@ under **Changed**.
 - `netcheck --format agent`: MASK and PASTE problems with their likely causes; a mask or paste layer not compared
   is listed under "not checked".
 - With `--ipc356`, MASK and PASTE are not checked (they need the `.kicad_pcb` pads); the output says so.
+- The skill asks for `pcb-guardrails` 0.3.0 or later (MASK and PASTE).
 
 ## [0.2.4] — 2026-12-04
 
