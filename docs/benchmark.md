@@ -17,7 +17,7 @@ Date: 2026-11-29. pcb-guardrails 0.2.3 and 0.2.4, which adds PAD-PARTIAL and DRI
 column is 0.2.4). Seed 1, 5 random samples per class and board. Mask and paste faults: 2026-12-09, with 0.3.0,
 which adds MASK and PASTE (see [Mask and paste](#mask-and-paste-2026-12-09)). Position file and BOM faults:
 2026-12-09, with 0.3.1, which adds `assembly` (see [Position file and BOM](#position-file-and-bom-2026-12-09)).
-Layer shifts again: 2026-12-09, with `netcheck` SHIFT (after 0.3.1; see [Layer position](#layer-position-shift-2026-12-09)).
+Layer shifts again: 2026-12-09, with 0.3.2, which adds SHIFT (see [Layer position](#layer-position-shift-2026-12-09)).
 
 ## Faults
 
@@ -260,11 +260,11 @@ With the 1089 earlier ones: 1754 mutants, 100 MISSED.
 
 ### Layer position (SHIFT) (2026-12-09)
 
-The same 12 boards, files and seed, with `netcheck` SHIFT (after 0.3.1): each copper, mask and paste layer's pad and
+The same 12 boards, files and seed, with 0.3.2 (`netcheck` SHIFT): each copper, mask and paste layer's pad and
 via flashes against the board's pad centres. The 1754 mutants were drawn again unchanged. 75 verdicts changed, all
 from MISSED to FAIL, and no other:
 
-| Fault | Mutants | MISSED with 0.3.1 | MISSED with SHIFT | Found by SHIFT alone |
+| Fault | Mutants | MISSED with 0.3.1 | MISSED with 0.3.2 | Found by SHIFT alone |
 |---|---|---|---|---|
 | layer shifted 0.05 mm | 32 | 30 | 0 | 30 |
 | layer shifted 0.1 mm | 32 | 21 | 0 | 21 |

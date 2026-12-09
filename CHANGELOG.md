@@ -3,7 +3,7 @@
 Exit codes are part of the interface (0 pass, 1 fail, 2 not checked); every change to what they mean is listed
 under **Changed**.
 
-## [Unreleased]
+## [0.3.2] — 2026-12-09
 
 ### Added
 
@@ -24,6 +24,7 @@ under **Changed**.
   `shift_compared` and `shift_notes`; the agent report lists SHIFT before the problems it causes. With `--ipc356`,
   SHIFT is not checked, and the output says so.
 - `numpy` is a declared dependency (shapely already installed it).
+- The skill asks for `pcb-guardrails` 0.3.2 or later (its SHIFT reading).
 
 ## [0.3.1] — 2026-12-09
 

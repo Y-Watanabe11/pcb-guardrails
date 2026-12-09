@@ -77,7 +77,7 @@ pip install pcb-guardrails
 Or a tagged release from GitHub:
 
 ```bash
-pip install "git+https://github.com/Y-Watanabe11/pcb-guardrails@v0.3.1"
+pip install "git+https://github.com/Y-Watanabe11/pcb-guardrails@v0.3.2"
 ```
 
 From a clone, for development:
@@ -321,7 +321,7 @@ aperture, added paste, swapped side, shifted mask, missing file of one side and 
 37 of 48 paste shifts; the 11 smaller paste shifts pass, and so do the 19 mutants with both files of a kind deleted,
 which are reported as not compared. Faults in the position file and BOM add 665 more (a row missing, a part moved
 by 0.05 mm or more, turned, on the other side, a CSV in inches; a BOM row missing, a fitted part marked DNP,
-swapped values, a changed footprint): `assembly` (0.3.1) catches all 665. SHIFT, added after 0.3.1, catches every
+swapped values, a changed footprint): `assembly` (0.3.1) catches all 665. SHIFT (0.3.2) catches every
 copper, mask and paste layer shift of 0.05 mm or more (268), 75 of which nothing else saw: 25 of the 1754 mutants
 pass, 19 of them the deleted pairs of mask or paste files. See
 [`docs/benchmark.md`](https://github.com/Y-Watanabe11/pcb-guardrails/blob/main/docs/benchmark.md); a smaller run on
@@ -372,7 +372,7 @@ checks that a fab package has its files; pcb-guardrails checks what is in those 
   （ファイルを読んでいない）でしたが、0.3.0 の MASK と PASTE で 342 件を検出します。BOM と部品位置ファイルの故障
   665 件（行の抜け、0.05 mm 以上の位置ずれ、回転、面の違い、インチの CSV、DNP の付け間違い、定数の入れ替え、
   フットプリントの変更）は 0.3.1 の `assembly` がすべて検出します。0.05〜0.2 mm の層のずれ（銅 64 件、ペースト 11 件）は
-  導通も被覆も変わらず見逃していましたが、SHIFT で 0.05 mm 以上のずれをすべて検出し、見逃しは 1754 件中 25 件に。
+  導通も被覆も変わらず見逃していましたが、0.3.2 の SHIFT で 0.05 mm 以上のずれをすべて検出し、見逃しは 1754 件中 25 件に。
 - インストール: `pip install pcb-guardrails`
 
 ## Citing
