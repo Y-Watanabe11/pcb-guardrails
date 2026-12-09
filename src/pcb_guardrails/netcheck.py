@@ -8,6 +8,8 @@
            mounting hole without its hole, or a hole the board does not have
     MASK   a pad covered by solder mask in the mask files although the board gives it an opening (see maskpaste.py)
     PASTE  a pad without the paste the board gives it, or with paste the board does not give it (see maskpaste.py)
+    SHIFT  a copper, mask or paste layer whose pad and via flashes all sit off the board's pads by one offset
+           (see registration.py)
 
 Plated holes join copper on the layers their drill file names (``TF.FileFunction,Plated,1,2,Blind``): every layer
 for a through hole, only the stated pair for a blind or buried via. The CAD tool's own connectivity engine is never
@@ -28,6 +30,7 @@ from shapely.strtree import STRtree
 from .gerber import FabFiles, Hole, UnsupportedInput, hole_extent, parse_drill, parse_gerber
 from .kicad import DesignHole, Netlist, Pad, copper_name
 from .maskpaste import TechDesign, compare_tech
+from .registration import find_shifts
 
 
 VIA_HOLE_TOL_MM = 0.01   # a via and its drill hit: same position within the drill file's resolution (inch: 2.54 um)
@@ -73,6 +76,7 @@ class Copper:
     uf: _UF
     trees: dict[str, tuple[STRtree, list[int], list]] = field(default_factory=dict)
     hole_layers: list[frozenset[str]] = field(default_factory=list)   # per hole: the copper layers it joins
+    flashes: dict[str, list] = field(default_factory=dict)            # per layer: (x, y) of its flashes
 
     def joins(self, h_i: int, layer: str) -> bool:
         return layer in self.hole_layers[h_i]
@@ -106,15 +110,18 @@ def hole_span(h: Hole, n: int) -> tuple[int, int]:
 def build_copper(files: FabFiles) -> Copper:
     n = len(files.copper)
     items: list[tuple[str, object]] = []
+    flashes = {}
     for num, _side, path in files.copper:
         name = copper_name(num, n)
-        items.extend((name, g) for g in parse_gerber(path).objects)
+        layer = parse_gerber(path)
+        items.extend((name, g) for g in layer.objects)
+        flashes[name] = layer.flashes
     holes = [h for p in files.drills for h in parse_drill(p)]
     uf = _UF(len(items) + len(holes))
     by_layer = collections.defaultdict(list)
     for i, (l, _) in enumerate(items):
         by_layer[l].append(i)
-    cu = Copper([copper_name(c[0], n) for c in files.copper], items, holes, uf)
+    cu = Copper([copper_name(c[0], n) for c in files.copper], items, holes, uf, flashes=flashes)
     for h in holes:
         if h.plated:
             a, b = hole_span(h, n)
@@ -187,11 +194,14 @@ class NetcheckResult:
     paste: list[dict] = field(default_factory=list)
     tech_compared: list[str] = field(default_factory=list)   # mask / paste layers compared with the board's pads
     tech_notes: list[str] = field(default_factory=list)      # what of the mask / paste was not compared, and why
+    shifts: list[dict] = field(default_factory=list)         # layers off the board's pads by one offset (SHIFT)
+    shift_compared: list[str] = field(default_factory=list)  # layers whose position was judged
+    shift_notes: list[str] = field(default_factory=list)     # layers whose position was not judged, and why
 
     @property
     def ok(self) -> bool:
         return not (self.opens or self.shorts or self.no_copper or self.breakouts or self.vias_without_hole
-                    or self.pad_partial or self.drill_mismatch or self.mask or self.paste)
+                    or self.pad_partial or self.drill_mismatch or self.mask or self.paste or self.shifts)
 
     def compared(self, kind: str) -> bool:
         """MASK or PASTE ran for at least one layer (or found a layer file missing)."""
@@ -344,7 +354,8 @@ def run_netcheck(files: FabFiles, pads: list[Pad], netlist: Netlist,
     None skips the comparison (IPC-D-356 gives no hole sizes for every hole, and no unplated holes).
 
     ``tech``: the board's pads with their mask and paste openings (``maskpaste.load_tech``); the mask and paste files
-    must match them (MASK / PASTE). None skips the comparison.
+    must match them (MASK / PASTE), and every copper, mask and paste layer must sit where the board puts its pads
+    (SHIFT). None skips both.
 
     ``net_ties``: (reference, pad numbers) groups of net-tie footprints (bridged solder jumpers, star-ground ties).
     Copper joining the schematic nets of one group is intended and reported as a tie, not a SHORT."""
@@ -493,9 +504,12 @@ def run_netcheck(files: FabFiles, pads: list[Pad], netlist: Netlist,
             vias_without_hole.append({"xy_kicad": [round(v.xy[0], 3), round(-v.xy[1], 3)], "drill_mm": v.drill})
     drill_mismatch = compare_drills(cu.holes, holes) if holes is not None and files.drills else []
     tr = compare_tech(files, tech) if tech is not None else None
+    sr = find_shifts({**cu.flashes, **tr.flashes}, tech.pads, vias or []) if tech is not None else None
     return NetcheckResult(len(pads), len(net_clusters), opens, shorts, no_copper, ties, tiny,
                           sorted(pinless_joined, key=lambda d: d["pad"]), breakouts, vias_without_hole,
                           sorted(pad_partial, key=lambda d: d["pad"]), drill_mismatch, not_in_netlist, islands, per_net, clearance,
                           drills_compared=holes is not None and bool(files.drills),
                           mask=tr.mask if tr else [], paste=tr.paste if tr else [],
-                          tech_compared=tr.compared if tr else [], tech_notes=tr.notes if tr else [])
+                          tech_compared=tr.compared if tr else [], tech_notes=tr.notes if tr else [],
+                          shifts=sr.shifts if sr else [], shift_compared=sr.compared if sr else [],
+                          shift_notes=sr.notes if sr else [])

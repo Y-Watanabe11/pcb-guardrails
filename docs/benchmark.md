@@ -17,6 +17,7 @@ Date: 2026-11-29. pcb-guardrails 0.2.3 and 0.2.4, which adds PAD-PARTIAL and DRI
 column is 0.2.4). Seed 1, 5 random samples per class and board. Mask and paste faults: 2026-12-09, with 0.3.0,
 which adds MASK and PASTE (see [Mask and paste](#mask-and-paste-2026-12-09)). Position file and BOM faults:
 2026-12-09, with 0.3.1, which adds `assembly` (see [Position file and BOM](#position-file-and-bom-2026-12-09)).
+Layer shifts again: 2026-12-09, with `netcheck` SHIFT (after 0.3.1; see [Layer position](#layer-position-shift-2026-12-09)).
 
 ## Faults
 
@@ -139,7 +140,8 @@ Left out:
   case the pour covers less than 30 % of the board, so `fill` was not asked about it, and the pour completes no
   connection that tracks do not also make. Asking `fill` about every layer that should be a pour, from the
   stack-up, closes this gap.
-- **Small shifts:** a layer shifted by 0.05 mm was caught on 2 of 32, 0.1 mm on 11, 0.2 mm on 19. Up to that size,
+- **Small shifts:** a layer shifted by 0.05 mm was caught on 2 of 32, 0.1 mm on 11, 0.2 mm on 19 (SHIFT, added
+  later, catches all 128: see [Layer position](#layer-position-shift-2026-12-09)). Up to that size,
   connectivity does not change. `netcheck` catches a shift once a hole breaks out of its ring (BREAKOUT) or a
   small pad's copper no longer covers it (PAD-PARTIAL; this caught the two 0.05 mm shifts, both on
   CM5_MINIMA_3, which has 0.2 mm wide pads). Whether a smaller shift matters depends on the fab's registration tolerance, which the tool
@@ -256,11 +258,42 @@ With the 1089 earlier ones: 1754 mutants, 100 MISSED.
     CM5_MINIMA_3 are also excluded from its BOM; the other boards with DNP parts are among the four left out). The
     synthetic board covers it.
 
+### Layer position (SHIFT) (2026-12-09)
+
+The same 12 boards, files and seed, with `netcheck` SHIFT (after 0.3.1): each copper, mask and paste layer's pad and
+via flashes against the board's pad centres. The 1754 mutants were drawn again unchanged. 75 verdicts changed, all
+from MISSED to FAIL, and no other:
+
+| Fault | Mutants | MISSED with 0.3.1 | MISSED with SHIFT | Found by SHIFT alone |
+|---|---|---|---|---|
+| layer shifted 0.05 mm | 32 | 30 | 0 | 30 |
+| layer shifted 0.1 mm | 32 | 21 | 0 | 21 |
+| layer shifted 0.2 mm | 32 | 13 | 0 | 13 |
+| layer shifted 0.5 mm | 32 | 0 | 0 | 0 |
+| paste layer shifted 0.05 mm | 12 | 6 | 0 | 6 |
+| paste layer shifted 0.1 mm | 12 | 3 | 0 | 3 |
+| paste layer shifted 0.2 mm | 12 | 2 | 0 | 2 |
+| paste layer shifted 0.5 mm | 12 | 0 | 0 | 0 |
+| **all 1754** | | **100** | **25** | |
+
+- **Every layer shift is caught, and SHIFT reports each one** (128 copper, 92 mask, 48 paste): the shift of the
+  layer is measured, not inferred from what it breaks. On 75 of them it is the only finding: the copper still
+  connects and covers every pad, or the paste still covers 90 % of each pad.
+- **No SHIFT on any other mutant**: a deleted hole, opening or flash, a short, an empty layer, swapped sides or the
+  mask file used as paste leave most flashes on their pads, or none, so no layer is reported as moved. The 1610
+  mutants caught before are caught by the same checks as before, with SHIFT added only to the shifts.
+- **The 25 left:** both mask files or both paste files deleted (19, *not compared* by design), the two empty top
+  layers of ecc83-pp and ecc83-pp_v2, three pours `fill` was not asked about, and the custom pad of pic_programmer
+  under a pour (see [What the numbers say](#what-the-numbers-say)).
+- Whether a 0.05 mm shift matters is the fab's registration tolerance, which the tool does not know: SHIFT reports
+  any shared offset over 0.01 mm (KiCad writes coordinates to 0.000001 mm), as DRILL does for holes.
+
 ## Synthetic board (CI)
 
 `tests/test_benchmark.py` runs the benchmark on the two-layer test board (`tests/synth.py`) in every CI run. It
-asserts that empty layers, 0.5 mm shifts, the wrong drill unit, missing holes, shorts, missing pad flashes, wrong
-drill sizes, swapped plating, extra holes and the mask and paste faults above are all FAIL, that missing copper and
+asserts that empty layers, layer shifts of 0.05, 0.1 and 0.5 mm, the wrong drill unit, missing holes, shorts,
+missing pad flashes, wrong drill sizes, swapped plating, extra holes and the mask and paste faults above are all
+FAIL, that the 0.05 mm copper and paste shifts are found by SHIFT alone, that missing copper and
 drill files are FAIL or NOT CHECKED, and that a board with no mask or paste files at all passes. It also checks that the four-layer plane board catches missing pours
 through `fill`, and that every position file and BOM fault is FAIL through `assembly` with the finding written
 for it (the board's three parts: R1 and R2 fitted, U1 DNP). With seed 1 and 5 samples:
@@ -269,7 +302,7 @@ for it (the board's three parts: R1 and R2 fitted, U1 DNP). With seed 1 and 5 sa
 |---|---|---|---|---|
 | layer file missing | 2 | 0 | 2 | 0 |
 | layer empty | 2 | 2 | 0 | 0 |
-| layer shifted 0.05 / 0.1 / 0.2 / 0.5 mm | 2 each | 0 / 0 / 2 / 2 | 0 | 2 / 2 / 0 / 0 |
+| layer shifted 0.05 / 0.1 / 0.2 / 0.5 mm | 2 each | 2 each | 0 | 0 |
 | drill files missing | 1 | 0 | 1 | 0 |
 | drill in the wrong unit | 1 | 1 | 0 | 0 |
 | drill shifted 0.05 to 0.5 mm | 1 each | 1 each | 0 | 0 |
@@ -285,7 +318,7 @@ for it (the board's three parts: R1 and R2 fitted, U1 DNP). With seed 1 and 5 sa
 | mask top and bottom swapped | 1 | 1 | 0 | 0 |
 | mask opening missing | 5 | 5 | 0 | 0 |
 | paste file missing | 1 | 1 | 0 | 0 |
-| paste layer shifted 0.05 / 0.1 / 0.2 / 0.5 mm | 1 each | 0 / 0 / 1 / 1 | 0 | 1 / 1 / 0 / 0 |
+| paste layer shifted 0.05 / 0.1 / 0.2 / 0.5 mm | 1 each | 1 each | 0 | 0 |
 | paste aperture missing | 2 | 2 | 0 | 0 |
 | paste on a pad without paste | 5 | 5 | 0 | 0 |
 | mask file used as paste | 2 | 2 | 0 | 0 |

@@ -591,7 +591,7 @@ def _cli(args: list[str]) -> tuple[int, dict | None]:
 
 
 PROBLEM_KEYS = ("opens", "shorts", "no_copper", "pad_partial", "breakouts", "vias_without_hole", "drill_mismatch",
-                "tiny_holes", "mask", "paste")
+                "tiny_holes", "mask", "paste", "shifts")
 
 
 def check(board: Board, fab: Path, asm: Path | None = None) -> dict:

@@ -364,7 +364,8 @@ def _polarity(path: Path) -> str | None:
 
 class _Layer:
     def __init__(self, path: Path):
-        self.objects = parse_gerber(path).objects
+        g = parse_gerber(path)
+        self.objects, self.flashes = g.objects, g.flashes
         self.tree = STRtree(self.objects) if self.objects else None
 
     def covered(self, g) -> float:
@@ -380,6 +381,7 @@ class TechResult:
     paste: list[dict]
     compared: list[str]        # layers compared, e.g. ["F.Mask", "B.Mask", "F.Paste"]
     notes: list[str]
+    flashes: dict[str, list] = field(default_factory=dict)   # compared layer -> its flashes (for SHIFT)
 
 
 def _entry(problem: str, pad: TechPad | None, layer: str, **kw) -> dict:
@@ -393,7 +395,7 @@ def _entry(problem: str, pad: TechPad | None, layer: str, **kw) -> dict:
 
 def compare_tech(files: FabFiles, design: TechDesign) -> TechResult:
     notes = list(design.notes)
-    compared, out = [], {"Mask": [], "Paste": []}
+    compared, out, flashes = [], {"Mask": [], "Paste": []}, {}
     for kind, want_polarity in (("Mask", "Negative"), ("Paste", "Positive")):
         present = {}
         for s in SIDES:
@@ -426,6 +428,7 @@ def compare_tech(files: FabFiles, design: TechDesign) -> TechResult:
                 continue
             compared.append(layer)
             lay = _Layer(present[s])
+            flashes[layer] = lay.flashes
             if kind == "Mask":
                 out[kind] += _compare_mask(design, lay, layer)
             else:
@@ -433,7 +436,7 @@ def compare_tech(files: FabFiles, design: TechDesign) -> TechResult:
     order = {"no file": 0, "covered": 1, "missing": 1, "partial": 2, "extra": 3}
     for k in out:
         out[k].sort(key=lambda e: (order[e["problem"]], e["layer"], e["pad"] or "", e.get("xy_kicad") or []))
-    return TechResult(out["Mask"], out["Paste"], compared, notes)
+    return TechResult(out["Mask"], out["Paste"], compared, notes, flashes)
 
 
 def _compare_mask(design: TechDesign, lay: _Layer, layer: str) -> list[dict]:

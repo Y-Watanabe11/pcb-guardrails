@@ -98,8 +98,12 @@ def test_extra_hole_fails(tmp_path):
 
 def test_drill_offset_moves_copper_not_the_hole(tmp_path):
     """KiCad's (drill d (offset x y)) shifts the pad's copper; the hole stays at the pad position (KiCad 10.0.4)."""
-    code, r = run(board(tmp_path, pcb=lambda t: t.replace("(drill 0.8)", "(drill 0.8 (offset 0.3 0))")), tmp_path)
-    assert code == 0 and r["drill_mismatch"] == []
+    b = board(tmp_path, pcb=lambda t: t.replace("(drill 0.8)", "(drill 0.8 (offset 0.3 0))"))
+    for f in b["gerbers"].glob("*_Cu.g?l"):   # plotted as KiCad does: R2's pad copper 0.3 mm along x, at the offset
+        f.write_text(f.read_text().replace("X19000000Y10000000D03", "X19300000Y10000000D03")
+                     .replace("X21000000Y10000000D03", "X21300000Y10000000D03"))
+    code, r = run(b, tmp_path)
+    assert code == 0 and r["drill_mismatch"] == [] and r["shifts"] == []
 
 
 def test_ipc356_mode_says_drill_was_not_compared(tmp_path, capsys):

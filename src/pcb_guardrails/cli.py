@@ -70,6 +70,7 @@ def cmd_netcheck(a) -> int:
         holes, tech = None, None
         source.append("drill files not compared with the board's holes (DRILL needs --netlist and --pcb)")
         source.append("mask and paste files not compared with the board's pads (MASK and PASTE need --netlist and --pcb)")
+        source.append("layer positions not compared with the board's pads (SHIFT needs --netlist and --pcb)")
         ties = [(ref[:6], pins) for ref, pins in load_net_ties(a.pcb)] if a.pcb else []
         if not a.pcb:
             source.append("net ties not known (pass --pcb to read them from the board): a bridged solder jumper "
@@ -90,7 +91,7 @@ def cmd_netcheck(a) -> int:
     if a.format == "agent":
         print(render_netcheck(r, files, source), end="")
     else:
-        for line in source + r.tech_notes:
+        for line in source + r.tech_notes + r.shift_notes:
             print(line if line.startswith("WARN ") else f"NOTE {line}")
         _print_netcheck_text(r, files, "board nets (IPC-D-356)" if a.ipc356 else "schematic nets")
     if a.net_csv:
@@ -136,6 +137,7 @@ def _print_netcheck_text(r, files, nets_label="schematic nets") -> None:
           f"DRILL {len(r.drill_mismatch) if r.drills_compared else 'not compared'} / "
           f"MASK {len(r.mask) if r.compared('Mask') else 'not compared'} / "
           f"PASTE {len(r.paste) if r.compared('Paste') else 'not compared'} / "
+          f"SHIFT {len(r.shifts) if r.shift_compared else 'not compared'} / "
           f"pads of parts not in the schematic {len(r.not_in_netlist)} / copper islands without pads {len(r.islands)}")
     for o in r.opens:
         print(f"  OPEN  {o['net']}: " + " | ".join(", ".join(g) for g in o["groups"]))
@@ -158,6 +160,8 @@ def _print_netcheck_text(r, files, nets_label="schematic nets") -> None:
         print(f"  DRILL {d['what']} at {d['xy_kicad']} {words[d['problem']]}: board {d['design']}, drill files {d['file']}")
     if len(r.drill_mismatch) > 10:
         print(f"  DRILL ... {len(r.drill_mismatch) - 10} more")
+    for s in r.shifts:
+        print(f"  SHIFT {shift_words(s)}")
     for kind, items in (("MASK", r.mask), ("PASTE", r.paste)):
         for e in items[:10]:
             print(f"  {kind} {tech_words(e)}")
@@ -180,6 +184,13 @@ def _print_netcheck_text(r, files, nets_label="schematic nets") -> None:
         m = c["min"]
         if m:
             print(f"  {l}: smallest gap between different copper {m['mm']} mm ({' / '.join(m['between'])}) at {m['at_kicad']}")
+
+
+def shift_words(s: dict) -> str:
+    """One shifted layer in words (without the SHIFT label)."""
+    dx, dy = s["offset_kicad"]
+    return (f"{s['layer']}: {s['agree']} of its {s['flashes']} pad and via flashes are {s['mm']:.3f} mm off the board's "
+            f"pads (X {dx:+.3f} mm, Y {dy:+.3f} mm in KiCad's axes): the whole layer is moved")
 
 
 def tech_words(e: dict) -> str:

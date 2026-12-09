@@ -127,13 +127,18 @@ def test_benchmark_on_the_synthetic_boards(tmp_path):
     for m in r["mutants"]:
         got.setdefault(m["fault"], set()).add(m["verdict"])
     # the faults these checks are built for: always caught
-    for fault in ("layer empty", "layer shifted 0.5 mm", "drill in the wrong unit", "via hole missing",
+    for fault in ("layer empty", "layer shifted 0.05 mm", "layer shifted 0.1 mm", "layer shifted 0.5 mm",
+                  "drill in the wrong unit", "via hole missing",
                   "component hole missing", "short between neighbouring pads", "pad flash missing",
                   "drill size +0.1 mm", "hole plating swapped", "extra hole",
                   "mask file missing", "mask layer shifted 0.05 mm", "mask layer shifted 0.5 mm", "mask top and bottom swapped",
-                  "mask opening missing", "paste file missing", "paste layer shifted 0.2 mm", "paste aperture missing",
+                  "mask opening missing", "paste file missing", "paste layer shifted 0.05 mm", "paste layer shifted 0.2 mm",
+                  "paste aperture missing",
                   "paste on a pad without paste", "mask file used as paste"):
         assert got[fault] == {"FAIL"}, fault
+    # small shifts change neither connectivity nor coverage: only SHIFT sees them
+    small = [m for m in r["mutants"] if m["fault"] in ("layer shifted 0.05 mm", "paste layer shifted 0.05 mm")]
+    assert small and all(m["checks"]["netcheck"]["found"] == ["shifts"] for m in small)
     for fault in ("layer file missing", "drill files missing"):
         assert got[fault] <= {"FAIL", "NOT CHECKED"}, fault
     # no mask or paste file at all: not compared (a NOTE), so the fault passes netcheck

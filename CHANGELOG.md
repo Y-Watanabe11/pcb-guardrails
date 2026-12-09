@@ -3,6 +3,28 @@
 Exit codes are part of the interface (0 pass, 1 fail, 2 not checked); every change to what they mean is listed
 under **Changed**.
 
+## [Unreleased]
+
+### Added
+
+- `netcheck` SHIFT: a copper, solder mask or paste layer moved against the board's pads. KiCad flashes every pad at
+  the centre of its shape and every via at its position; on the 20 public boards all 91262 copper, 21986 mask and
+  14605 paste flashes are within 0.001 mm of a pad centre or via. Each layer's flashes are paired with the board's
+  pad centres (and vias, on copper and mask) within 1 mm, and the offset most flashes share is taken by a vote, so a
+  row of fine-pitch pads does not outvote it; when half or more share one longer than 0.01 mm the layer fails. A
+  layer with fewer than two flashes, or whose flashes share no offset, is not compared (NOTE). No SHIFT on the 18
+  public boards with a schematic (129 layers: 72 copper, 35 mask, 22 paste), nor in five Gerber export options on four
+  of them (186 layers). On the fault benchmark (12 public boards, 1754 mutants) every copper, mask and paste layer
+  shift of 0.05 mm or more is caught (268); 75 of them, which change neither connectivity nor pad coverage, passed
+  before, so MISSED drops from 100 to 25. No other verdict or finding changed.
+
+### Changed
+
+- `netcheck` can exit 1 on SHIFT. The summary line has a SHIFT count (or `not compared`); the JSON has `shifts`,
+  `shift_compared` and `shift_notes`; the agent report lists SHIFT before the problems it causes. With `--ipc356`,
+  SHIFT is not checked, and the output says so.
+- `numpy` is a declared dependency (shapely already installed it).
+
 ## [0.3.1] — 2026-12-09
 
 ### Added

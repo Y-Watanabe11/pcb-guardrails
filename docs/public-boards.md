@@ -187,6 +187,39 @@ Not covered by the public boards: no board defines KiCad 10 variants (the netlis
 be given), and JLCPCB-style files (Designator, Mid X, Mid Y, Layer, Rotation; Comment, Designator, Footprint) were
 checked only on synthetic boards (`tests/test_assembly.py`), as no exporter for them was run.
 
+## SHIFT: layer positions against the board's pads (2026-12-09)
+
+`netcheck` SHIFT pairs the flashes of each copper, mask and paste layer with the board's pad centres (and vias, on
+copper and mask) and takes the offset most flashes share. It rests on KiCad flashing every pad at the centre of its
+shape and every via at its position. On the 20 boards as exported (default options):
+
+| Layers | Flashes | Within 0.001 mm of a pad centre or via |
+|---|---|---|
+| copper | 91262 | all |
+| solder mask | 21986 | all |
+| paste | 14605 | all |
+
+437 copper flashes are on the centre of a pad with a drill offset, not on the pad's position: SHIFT uses the centre.
+On inner layers KiCad writes no pad names (`TO.P`), so flashes are paired by position only, on every layer.
+
+| Run | Layers judged | SHIFT | Not compared |
+|---|---|---|---|
+| the 18 boards with a schematic, default export | 129 (72 copper, 35 mask, 22 paste) | 0 | 0 |
+| CM5_MINIMA_3, video, StickHub, jetson-agx-thor-baseboard with `--no-x2`, `--disable-aperture-macros`, `--precision 5`, `--no-protel-ext`, `--no-x2 --no-protel-ext` (20 runs) | 186 | 0 | 4 |
+
+The four layers not compared are StickHub's mask and paste with `--disable-aperture-macros`: KiCad then plots its
+rounded-rectangle pads as regions, which leaves one flash in each mask file and none in the paste files (a NOTE
+says so). On the other three boards that option leaves enough flashes. The other findings of `netcheck` are as
+recorded above (One-Air-Max, RoyalBlue54L-Feather, multichannel_mixer-unrouted and tinytapeout-demo fail for their
+known reasons). SHIFT took 1.1 s on jetson-agx-thor-baseboard and 1.3 s on vme-wren (about 44000 flashes each).
+
+Tool defect found and fixed: the first version of the vote put the edge of a vote cell at offset 0. On
+CM5_MINIMA_3's bottom paste, 200 apertures of two 0.4 mm pitch connectors sit exactly on their pads, but rounding
+noise of about 1e-12 mm put their offset 0 on both sides of that edge, and the offset of one pitch, shared by 196 of
+the 269 apertures (each also lies 0.4 mm from its neighbour's pad), won the vote: a false SHIFT of 0.4 mm. Cells
+are now centred on multiples of 0.01 mm and each is counted with its eight neighbours, so the true offset gets every
+vote a pitch offset gets and more. `tests/test_registration.py` reproduces the case.
+
 ## Remaining conservative simplifications
 
 - `wrongnet` takes chamfered corners and trapezoids as full rectangles: it may over-report contact on those pads,

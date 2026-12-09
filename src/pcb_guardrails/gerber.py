@@ -150,6 +150,7 @@ class GerberLayer:
     objects: list = field(default_factory=list)          # shapely geometries, one per flash / stroke / region
     stroke_widths: dict[float, int] = field(default_factory=dict)  # circular-aperture D01 strokes: width -> count
     lines: list = field(default_factory=list)            # centre lines of the strokes and region boundaries
+    flashes: list = field(default_factory=list)          # (x, y) of every dark flash, mm, in file order
 
 
 def parse_gerber(path: str | Path, arc_max_err: float | None = None) -> GerberLayer:
@@ -166,6 +167,7 @@ def parse_gerber(path: str | Path, arc_max_err: float | None = None) -> GerberLa
     region, reg_pts, reg_polys = False, [], []
     objs, widths, cache = [], {}, {}   # objs: (dark: bool, geometry) in file order
     lines = []
+    flashes = []
     dark = True
 
     def num(s):
@@ -274,6 +276,8 @@ def parse_gerber(path: str | Path, arc_max_err: float | None = None) -> GerberLa
             if cur not in cache:
                 cache[cur] = _aperture_shape(*aps[cur], macros)
             objs.append((dark, translate(cache[cur], nx, ny)))
+            if dark:
+                flashes.append((nx, ny))
             x, y = nx, ny
     if all(d for d, _ in objs):
         objs = [g for _, g in objs if not g.is_empty]
@@ -295,7 +299,8 @@ def parse_gerber(path: str | Path, arc_max_err: float | None = None) -> GerberLa
     if unit != 1.0:
         objs = [scale(o, unit, unit, origin=(0, 0)) for o in objs]
         lines = [scale(o, unit, unit, origin=(0, 0)) for o in lines]
-    return GerberLayer(path, file_function(txt), objs, widths, lines)
+        flashes = [(fx * unit, fy * unit) for fx, fy in flashes]
+    return GerberLayer(path, file_function(txt), objs, widths, lines, flashes)
 
 
 # ----------------------------------------------------------------------------- Excellon

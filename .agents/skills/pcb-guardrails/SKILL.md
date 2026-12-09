@@ -59,6 +59,9 @@ Write outputs to a scratch/temporary folder, not into the project, unless asked.
 - `MASK not compared` or `PASTE not compared` in the summary, or a NOTE that a mask or paste layer was not
   compared (no such files in the folder, two files for one side, a polarity the tool does not read): say that this
   solder mask or paste was not checked.
+- SHIFT FAIL: a whole layer file is moved against the board's pads (edited, merged or panelised after plotting, or
+  plotted with another origin). Report the layer and the offset; do not move the file back yourself. `SHIFT not
+  compared`, or a NOTE that a layer's position was not compared: say that this layer's position was not checked.
 - `pads of parts not in the schematic` and `copper islands without pads` are warnings: list them and let the
   human decide. So are `assembly`'s CPL-DNP (a DNP part in the position file) and NO-FOOTPRINT warnings.
 - `assembly` FAIL: report each problem with its reference. Do not edit the BOM or position file to make it pass;

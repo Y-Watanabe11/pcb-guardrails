@@ -15,6 +15,8 @@ from __future__ import annotations
 
 import re
 
+from .registration import SHIFT_TOL_MM
+
 MAX_ITEMS = 20       # problems listed in full; the rest are counted (the JSON has all of them)
 MAX_PADS = 8         # pads listed per piece of copper
 MAX_NAME = 80
@@ -111,6 +113,20 @@ def _file_level(rep, r) -> None:
                     [f"at {_xy(v['xy_kicad'])}"],
                     ["the drill file is older than the board", "a separate drill file (blind / buried vias) is not in the folder"],
                     "make sure the drill files come from the same export as the Gerbers; ask the human")
+    same = len(r.shifts) > 1 and len(r.shifts) == len(r.shift_compared) and \
+        len({tuple(s["offset_kicad"]) for s in r.shifts}) == 1
+    for s in r.shifts:
+        causes = ["the layer file was moved after plotting (edited by hand, merged or panelised by another tool)",
+                  "the layer was plotted with another origin or offset than the other layers"]
+        if same:
+            causes.insert(0, "every layer judged is moved by the same offset: the files were plotted with another origin "
+                             "(such as the drill / place file origin) than the board's page origin this check expects")
+        dx, dy = s["offset_kicad"]
+        rep.problem("SHIFT", f"the {name(s['layer'])} layer is moved {s['mm']:.3f} mm off the board's pads",
+                    [f"offset X {dx:+.3f} mm, Y {dy:+.3f} mm (KiCad's axes)",
+                     f"{s['agree']} of its {s['flashes']} pad and via flashes share this offset"],
+                    causes, "re-plot the layer from the board with the same origin as the others; do not move the files "
+                            "yourself; ask the human")
     why = {"missing": (["the drill file is older than the board", "the hole was deleted from the drill file"],
                        "has no hole in the drill files"),
            "plating": (["the tool's plating attribute in the drill file was changed", "PTH and NPTH files mixed up"],
@@ -249,6 +265,9 @@ def render_netcheck(r, files, source: list[str] | None = None) -> str:
     if paste_l:
         checked.append(f"every pad the board gives paste has it in the paste files ({names(paste_l)}), and no other pad "
                        "has paste (PASTE)")
+    if r.shift_compared:
+        checked.append(f"these layers sit where the board puts its pads, their pad and via flashes off by no common offset "
+                       f"over {SHIFT_TOL_MM} mm: {names(r.shift_compared, 16)} (SHIFT)")
     checked += [f"note: {line}" for line in source or [] if not line.startswith("WARN ")]
     rep.warnings += [line[5:] for line in source or [] if line.startswith("WARN ")]
     not_checked = ["design rules: trace width, clearance, annular ring, hole sizes against the fab's limits "
@@ -261,8 +280,9 @@ def render_netcheck(r, files, source: list[str] | None = None) -> str:
     if not r.drills_compared:
         not_checked.insert(0, "whether the drill files have exactly the board's holes and sizes (DRILL needs drill files, "
                               "--netlist and --pcb)")
-    not_checked[:0] = r.tech_notes
+    not_checked[:0] = r.tech_notes + r.shift_notes
     if ipc:
+        not_checked.insert(0, "whether each layer sits where the board puts its pads (SHIFT needs --netlist and --pcb)")
         not_checked.insert(0, "whether the mask and paste files match the board's pads (MASK and PASTE need --netlist "
                               "and --pcb)")
     return rep.render(0 if r.ok else 1, checked, not_checked)
