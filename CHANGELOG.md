@@ -3,7 +3,7 @@
 Exit codes are part of the interface (0 pass, 1 fail, 2 not checked); every change to what they mean is listed
 under **Changed**.
 
-## [Unreleased]
+## [0.3.1] — 2026-12-09
 
 ### Added
 
@@ -30,6 +30,10 @@ under **Changed**.
   two values swapped, a footprint changed), drawn after the earlier faults from KiCad's default files. On the 12
   public boards they add 665 mutants; `assembly` catches all 665, each with the finding written for it. The 1089
   earlier mutants are drawn unchanged (100 MISSED, as before).
+
+### Changed
+
+- The skill asks for `pcb-guardrails` 0.3.1 or later (its assembly step).
 
 ## [0.3.0] — 2026-12-09
 

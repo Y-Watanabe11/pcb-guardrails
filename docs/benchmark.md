@@ -16,7 +16,7 @@ FAIL and NOT CHECKED both keep a bad board from being reported as passing; MISSE
 Date: 2026-11-29. pcb-guardrails 0.2.3 and 0.2.4, which adds PAD-PARTIAL and DRILL (see below; the MISSED
 column is 0.2.4). Seed 1, 5 random samples per class and board. Mask and paste faults: 2026-12-09, with 0.3.0,
 which adds MASK and PASTE (see [Mask and paste](#mask-and-paste-2026-12-09)). Position file and BOM faults:
-2026-12-09, with `assembly`, not released yet (see [Position file and BOM](#position-file-and-bom-2026-12-09)).
+2026-12-09, with 0.3.1, which adds `assembly` (see [Position file and BOM](#position-file-and-bom-2026-12-09)).
 
 ## Faults
 
@@ -216,7 +216,7 @@ ones: 1089 mutants, 100 MISSED.
 
 ### Position file and BOM (2026-12-09)
 
-The same 12 boards, files and seed, with `assembly` (after 0.3.0, not released yet) and each board's position file
+The same 12 boards, files and seed, with 0.3.1 (`assembly`) and each board's position file
 and BOM exported from the same copies (`kicad-cli pcb export pos --format csv --units mm`, `kicad-cli sch export
 bom`). The 1089 earlier mutants were drawn again unchanged and gave the same verdicts (945 FAIL, 44 NOT CHECKED,
 100 MISSED); `assembly` passed on every one of them, since their position file and BOM are the clean ones. The

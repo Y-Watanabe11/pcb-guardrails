@@ -77,7 +77,7 @@ pip install pcb-guardrails
 Or a tagged release from GitHub:
 
 ```bash
-pip install "git+https://github.com/Y-Watanabe11/pcb-guardrails@v0.3.0"
+pip install "git+https://github.com/Y-Watanabe11/pcb-guardrails@v0.3.1"
 ```
 
 From a clone, for development:
@@ -311,7 +311,7 @@ aperture, added paste, swapped side, shifted mask, missing file of one side and 
 37 of 48 paste shifts; the 11 smaller paste shifts pass, and so do the 19 mutants with both files of a kind deleted,
 which are reported as not compared. Faults in the position file and BOM add 665 more (a row missing, a part moved
 by 0.05 mm or more, turned, on the other side, a CSV in inches; a BOM row missing, a fitted part marked DNP,
-swapped values, a changed footprint): `assembly` catches all 665. See
+swapped values, a changed footprint): `assembly` (0.3.1) catches all 665. See
 [`docs/benchmark.md`](https://github.com/Y-Watanabe11/pcb-guardrails/blob/main/docs/benchmark.md); a smaller run on
 the synthetic test board is part of CI.
 
@@ -324,7 +324,7 @@ the synthetic test board is part of CI.
 - Next: IPC-D-356 files from other CAD tools (only KiCad's have been tried); `--format agent` for every command;
   speed on large boards (minutes for 5000+ pads).
 - v0.3: solder mask and paste files against the board's pads (MASK and PASTE, done in 0.3.0); the BOM and position
-  file against the schematic and board, with per-part rotation offsets (`assembly`, done, not released yet); 1:1
+  file against the schematic and board, with per-part rotation offsets (`assembly`, done in 0.3.1); 1:1
   footprint print templates, headless LTspice batch runs.
 
 Related: [FabGate](https://pypi.org/project/fabgate/) wraps KiCad's DRC and schematic parity in a scored gate and
@@ -357,7 +357,7 @@ checks that a fab package has its files; pcb-guardrails checks what is in those 
   見逃しは 0.2.3 の 220 件から 70 件に。マスクとペーストのファイルの故障 372 件は、0.2.4 ではすべて見逃し
   （ファイルを読んでいない）でしたが、0.3.0 の MASK と PASTE で 342 件を検出します。BOM と部品位置ファイルの故障
   665 件（行の抜け、0.05 mm 以上の位置ずれ、回転、面の違い、インチの CSV、DNP の付け間違い、定数の入れ替え、
-  フットプリントの変更）は `assembly` がすべて検出します。
+  フットプリントの変更）は 0.3.1 の `assembly` がすべて検出します。
 - インストール: `pip install pcb-guardrails`
 
 ## Citing
