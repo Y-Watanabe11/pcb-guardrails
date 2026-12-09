@@ -5,8 +5,12 @@ the files: a copper layer file missing or empty, the pours of a layer gone, a la
 missing, the drill read in the wrong unit, a drill tool of the wrong size, a hole's plating swapped, a slot turned,
 a hole added, a short between two neighbouring pads, a pad flash missing; a solder mask or paste file missing,
 shifted, or of the other side, a mask opening or paste aperture missing, paste added to a pad that has none, the
-mask file used as the paste file. Every mutant is a defect by construction: the fab would build something other than the design. ``netcheck`` (and
-``fill``, for layers that are planes in the clean board) then runs on the mutant, and the result is counted as
+mask file used as the paste file; in the position file (KiCad CSV) a part missing, moved, rotated or on the other side,
+or the whole file in inches; in the BOM (KiCad's default CSV, one reference per row) a fitted part missing or marked
+DNP, a DNP part fitted, two values swapped, a footprint changed. Every mutant is a defect by construction: the fab or
+the assembler would build something other than the design. ``netcheck`` (``fill`` for layers that are planes in the
+clean board, ``assembly`` when the board has a position file or BOM) then runs on the mutant, and the result is
+counted as
 
     FAIL          a check exited 1: the fault was found
     NOT CHECKED   no check failed, but one exited 2: the files were not accepted as checkable
@@ -17,14 +21,16 @@ apart from the existing failures).
 
     python benchmarks/faults.py --boards boards.json --out results.json [--samples 5] [--seed 1] [--workers 4]
 
-``boards.json``: ``[{"id": "...", "fab": "<folder>", "netlist": "<board.net.xml>", "pcb": "<board.kicad_pcb>"}]``
-(``netlist`` / ``pcb`` may be left out: then only ``fill`` runs). The Gerbers must use ``%FSLA..%`` integer
+``boards.json``: ``[{"id": "...", "fab": "<folder>", "netlist": "<board.net.xml>", "pcb": "<board.kicad_pcb>",
+"cpl": "<pos.csv>", "bom": "<bom.csv>"}]`` (``netlist`` / ``pcb`` may be left out: then only ``fill`` runs; ``cpl`` /
+``bom`` may be left out). The Gerbers must use ``%FSLA..%`` integer
 coordinates and the drill files decimal Excellon, as KiCad writes them by default.
 """
 from __future__ import annotations
 
 import argparse
 import contextlib
+import csv
 import io
 import json
 import random
@@ -33,14 +39,17 @@ import shutil
 import sys
 import tempfile
 from concurrent.futures import ProcessPoolExecutor
+from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from pcb_guardrails.assembly import load_board_parts, load_sch_parts
 from pcb_guardrails.cli import main as cli_main
 from pcb_guardrails.fill import run_fill
 from pcb_guardrails.gerber import discover, parse_drill, parse_gerber
 from pcb_guardrails.kicad import copper_name, load_net_ties, load_netlist, load_pcb
 from pcb_guardrails.maskpaste import load_tech
+from pcb_guardrails.parts import natural_key
 from shapely.ops import unary_union
 
 SHIFTS_MM = (0.05, 0.1, 0.2, 0.5)
@@ -53,6 +62,11 @@ SHORT_CANDIDATES = 50   # shorts are drawn between pads among the closest pairs 
 TOOL_DELTA_MM = 0.1     # a drill tool written this much larger than the board's hole
 EXTRA_HOLE_CLEAR_MM = 1.0   # an added hole keeps this far from every hole of the board
 PASTE_DOT = 0.8          # paste added to a pad: a dot this fraction of the pad's smaller side across
+# A part turned 90 degrees no longer fits its pads when it has two or more; turned 180 degrees, a two-pad part fits
+# again, so 180-degree turns are drawn from parts with three or more pads.
+ROTATIONS = ((90, 2), (180, 3))
+ASM = "asm/"             # edits of the position file and BOM carry this prefix
+KICAD_POS_HEADER = ["Ref", "Val", "Package", "PosX", "PosY", "Rot", "Side"]
 
 
 # ----------------------------------------------------------------------------- text-level edits
@@ -280,6 +294,31 @@ def shift_excellon(text: str, dx: float, dy: float) -> str:
     return re.sub(r"(?m)^X([-+]?[\d.]+)Y([-+]?[\d.]+)", move, text)
 
 
+def csv_rows(text: str) -> list[tuple[int, list[str]]]:
+    """(line index, cells) of every line of a CSV whose cells hold no line breaks (KiCad's position file and BOM)."""
+    return [(i, next(csv.reader([line]))) for i, line in enumerate(text.splitlines()) if line.strip()]
+
+
+def put_row(text: str, i: int, cells: list[str] | None, quote_all: bool) -> str:
+    """The text with line i replaced by the cells (KiCad's quoting: every cell for a BOM; Ref, Val and Package for a
+    position file), or removed when cells is None."""
+    lines = text.splitlines(keepends=True)
+    if cells is None:
+        return "".join(lines[:i] + lines[i + 1:])
+    q = lambda c: '"' + c.replace('"', '""') + '"'  # noqa: E731
+    row = ",".join(q(c) if quote_all or k < 3 else c for k, c in enumerate(cells))
+    end = lines[i][len(lines[i].rstrip("\r\n")):]
+    return "".join(lines[:i] + [row + end] + lines[i + 1:])
+
+
+def pos_in_inches(text: str) -> str:
+    """A KiCad position CSV in mm rewritten with its coordinates in inches (what kicad-cli writes by default)."""
+    for i, cells in reversed(csv_rows(text)[1:]):
+        cells = cells[:3] + [f"{float(cells[3]) / 25.4:.6f}", f"{float(cells[4]) / 25.4:.6f}"] + cells[5:]
+        text = put_row(text, i, cells, False)
+    return text
+
+
 # ----------------------------------------------------------------------------- mutants
 @dataclass
 class Board:
@@ -287,6 +326,8 @@ class Board:
     fab: Path
     netlist: Path | None = None
     pcb: Path | None = None
+    cpl: Path | None = None
+    bom: Path | None = None
     plane_min: dict[str, float] = field(default_factory=dict)
 
 
@@ -348,6 +389,84 @@ def mutants(board: Board, samples: int, rng: random.Random) -> list[Mutant]:
     _extra_holes(drills, samples, rng, add)
     if board.pcb and board.netlist:
         out += _tech_mutants(board, files, samples, rng)
+    if board.pcb and board.netlist and (board.cpl or board.bom):
+        out += _asm_mutants(board, samples, rng)
+    return out
+
+
+def _asm_mutants(board: Board, samples: int, rng: random.Random) -> list[Mutant]:
+    """Faults in the position file and the BOM. Drawn after every other class (same seed, same earlier mutants).
+    Only fitted parts (in the BOM, not DNP) with one row each are changed, except where a DNP part is the fault."""
+    out: list[Mutant] = []
+    add = lambda fault, detail, edits: out.append(Mutant(board.id, fault, detail, edits))  # noqa: E731
+    sch = load_sch_parts(board.netlist)
+    parts, _, _ = load_board_parts(board.pcb)
+    pins: dict[str, set[str]] = {}
+    for p in load_pcb(board.pcb)[0]:
+        pins.setdefault(p.ref, set()).add(p.pin)
+    fitted = {r for r, s in sch.items() if s.in_bom and not s.dnp}
+    sample = lambda pool: rng.sample(pool, min(samples, len(pool)))  # noqa: E731
+    if board.cpl:
+        text, name = _read(board.cpl), ASM + board.cpl.name
+        rows = csv_rows(text)
+        if not rows or rows[0][1] != KICAD_POS_HEADER:
+            raise ValueError(f"{board.cpl}: not a KiCad position CSV ({', '.join(KICAD_POS_HEADER)})")
+        n = Counter(c[0] for _, c in rows[1:])
+        at = {c[0]: (i, c) for i, c in rows[1:] if n[c[0]] == 1}
+        pool = sorted((r for r in at if r in fitted and r in parts), key=natural_key)
+        for r in sample(pool):
+            add("CPL row missing", r, [(name, put_row(text, at[r][0], None, False))])
+        for s in SHIFTS_MM:
+            for r in sample(pool):
+                i, c = at[r]
+                add(f"CPL part moved {s} mm", r,
+                    [(name, put_row(text, i, c[:3] + [f"{float(c[3]) + s:.6f}"] + c[4:], False))])
+        for deg, npins in ROTATIONS:
+            for r in sample([r for r in pool if len(pins.get(r, ())) >= npins]):
+                i, c = at[r]
+                add(f"CPL part rotated {deg} degrees", r,
+                    [(name, put_row(text, i, c[:5] + [f"{float(c[5]) + deg:.6f}"] + c[6:], False))])
+        for r in sample(pool):
+            i, c = at[r]
+            add("CPL part on the other side", r,
+                [(name, put_row(text, i, c[:6] + ["bottom" if c[6] == "top" else "top"], False))])
+        if pool:
+            add("CPL written in inches (no unit stated)", board.cpl.name, [(name, pos_in_inches(text))])
+    if board.bom:
+        text, name = _read(board.bom), ASM + board.bom.name
+        rows = csv_rows(text)
+        head = rows[0][1] if rows else []
+        if not {"Refs", "Value", "Footprint", "DNP"} <= set(head):
+            raise ValueError(f"{board.bom}: not a KiCad BOM CSV with Refs, Value, Footprint and DNP")
+        ir, iv, ifp, idnp = (head.index(k) for k in ("Refs", "Value", "Footprint", "DNP"))
+        one = {c[ir]: (i, c) for i, c in rows[1:] if re.fullmatch(r"[^,;\s-]+", c[ir])}
+        pool = sorted((r for r in one if r in fitted), key=natural_key)
+        for r in sample(pool):
+            add("BOM row missing", r, [(name, put_row(text, one[r][0], None, True))])
+        for r in sample(pool):
+            i, c = one[r]
+            add("BOM fitted part marked DNP", r, [(name, put_row(text, i, c[:idnp] + ["DNP"] + c[idnp + 1:], True))])
+        dnp = sorted((r for r in one if r in sch and sch[r].dnp and one[r][1][idnp]), key=natural_key)
+        for r in sample(dnp):
+            i, c = one[r]
+            add("BOM DNP part fitted", r, [(name, put_row(text, i, c[:idnp] + [""] + c[idnp + 1:], True))])
+        for r in sample(pool):
+            i, c = one[r]
+            others = [x for x in pool if one[x][1][iv].strip().lower() != c[iv].strip().lower()]
+            if others:
+                x = rng.choice(others)
+                j, d = one[x]
+                new = put_row(text, i, c[:iv] + [d[iv]] + c[iv + 1:], True)
+                add("BOM values swapped", f"{r} ({c[iv]}) <-> {x} ({d[iv]})",
+                    [(name, put_row(new, j, d[:iv] + [c[iv]] + d[iv + 1:], True))])
+        fps = sorted({c[ifp] for _, c in rows[1:] if ":" in c[ifp]})
+        for r in sample(pool):
+            i, c = one[r]
+            others = [f for f in fps if f.split(":", 1)[1] != c[ifp].split(":", 1)[-1]]
+            if others:
+                f = rng.choice(others)
+                add("BOM footprint changed", f"{r}: {c[ifp]} -> {f}",
+                    [(name, put_row(text, i, c[:ifp] + [f] + c[ifp + 1:], True))])
     return out
 
 
@@ -475,11 +594,19 @@ PROBLEM_KEYS = ("opens", "shorts", "no_copper", "pad_partial", "breakouts", "via
                 "tiny_holes", "mask", "paste")
 
 
-def check(board: Board, fab: Path) -> dict:
+def check(board: Board, fab: Path, asm: Path | None = None) -> dict:
+    """The checks on a fab folder, and on the position file and BOM (in ``asm``, else where the board has them)."""
     res = {}
     if board.netlist and board.pcb:
         code, r = _cli(["netcheck", str(fab), "--netlist", str(board.netlist), "--pcb", str(board.pcb)])
         res["netcheck"] = {"exit": code, "found": [k for k in PROBLEM_KEYS if r and r.get(k)]}
+    if board.netlist and board.pcb and (board.cpl or board.bom):
+        args = ["assembly", "--netlist", str(board.netlist), "--pcb", str(board.pcb)]
+        for flag, f in (("--cpl", board.cpl), ("--bom", board.bom)):
+            if f:
+                args += [flag, str(asm / f.name if asm else f)]
+        code, r = _cli(args)
+        res["assembly"] = {"exit": code, "found": sorted({x["problem"] for x in (r or {}).get("problems", [])})}
     if board.plane_min:
         args = ["fill", str(fab)] + [x for k, v in board.plane_min.items() for x in ("--min", f"{k}={v}")]
         code, r = _cli(args)
@@ -499,14 +626,19 @@ def plane_minimums(fab: Path) -> dict[str, float]:
 
 def run_mutant(board: Board, m: Mutant) -> dict:
     with tempfile.TemporaryDirectory() as t:
-        fab = Path(t) / "fab"
+        fab, asm = Path(t) / "fab", Path(t) / "asm"
         shutil.copytree(board.fab, fab)
+        asm.mkdir()
+        for f in (board.cpl, board.bom):
+            if f:
+                shutil.copy(f, asm / f.name)
         for name, text in m.edits:
+            f = asm / name[len(ASM):] if name.startswith(ASM) else fab / name
             if text is None:
-                (fab / name).unlink()
+                f.unlink()
             else:
-                (fab / name).write_text(text, encoding="utf-8")
-        res = check(board, fab)
+                f.write_text(text, encoding="utf-8")
+        res = check(board, fab, asm)
     return {"board": m.board, "fault": m.fault, "detail": m.detail, "verdict": verdict(res), "checks": res}
 
 
@@ -546,7 +678,7 @@ def markdown(results: list[dict]) -> str:
 
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    ap.add_argument("--boards", required=True, help="JSON list of {id, fab, netlist, pcb}")
+    ap.add_argument("--boards", required=True, help="JSON list of {id, fab, netlist, pcb, cpl, bom}")
     ap.add_argument("--out", required=True)
     ap.add_argument("--samples", type=int, default=5, help="random holes, pads and shorts per class and board")
     ap.add_argument("--seed", type=int, default=1)
@@ -555,8 +687,8 @@ def main(argv=None) -> int:
     specs = json.loads(Path(a.boards).read_text(encoding="utf-8"))
     results = []
     for s in specs:
-        board = Board(s["id"], Path(s["fab"]), Path(s["netlist"]) if s.get("netlist") else None,
-                      Path(s["pcb"]) if s.get("pcb") else None)
+        opt = lambda k: Path(s[k]) if s.get(k) else None  # noqa: E731
+        board = Board(s["id"], Path(s["fab"]), opt("netlist"), opt("pcb"), opt("cpl"), opt("bom"))
         r = run_board(board, a.samples, a.seed, a.workers)
         results.append(r)
         status = r.get("skipped") or f"{len(r['mutants'])} mutants"

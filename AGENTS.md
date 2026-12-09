@@ -29,7 +29,8 @@ time or nearly cost hardware. Put this file (or a link to it) where your agent r
 
 ## 3. Verify the deliverable, not the database
 
-- Run `pcb-guardrails netcheck`, `fill` and `dfm` on **the exact files you will upload**, after the final export.
+- Run `pcb-guardrails netcheck`, `fill` and `dfm` on **the exact files you will upload**, after the final export;
+  for an assembled board, `assembly` on the BOM and position file you will upload too.
 - Exit code 2 means *not checked*. Report it as such. Never summarise it as "probably fine".
 - Prove a check can fail: when you add or change a checker, inject the fault it targets and confirm it is caught.
 - A clean DRC is not a clean board. Gerbers plotted from a board with unfilled zones are valid files without the

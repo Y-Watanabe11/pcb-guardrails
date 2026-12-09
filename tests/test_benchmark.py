@@ -175,3 +175,62 @@ def test_seeded_samples_differ_by_board(tmp_path):
     b = make_board(tmp_path)
     one = faults.mutants(faults.Board("a", b["gerbers"], b["netlist"], b["pcb"]), 1, random.Random("1:a"))
     assert one and all(m.edits for m in one)
+
+
+POS = ('Ref,Val,Package,PosX,PosY,Rot,Side\n"R1","10k","R_SMD",10.000000,10.000000,0.000000,top\n'
+       '"R2","1k","R_THT",20.000000,10.000000,0.000000,top\n"U1","TP","TP",25.000000,10.000000,0.000000,top\n')
+BOM = ('"Refs","Value","Footprint","Qty","DNP"\n"R1","10k","Test:R_SMD","1",""\n"R2","1k","Test:R_THT","1",""\n'
+       '"U1","TP","Test:TP","1","DNP"\n')
+
+
+def _with_assembly(b, tmp_path):
+    """The synthetic board's position file and BOM as kicad-cli writes them (CSV, mm); values in the netlist, U1 DNP."""
+    net = b["netlist"].read_text()
+    for ref, val, fp, dnp in (("R1", "10k", "Test:R_SMD", ""), ("R2", "1k", "Test:R_THT", ""),
+                              ("U1", "TP", "Test:TP", '<property name="dnp"/>')):
+        net = net.replace(f'<comp ref="{ref}"/>', f'<comp ref="{ref}"><value>{val}</value><footprint>{fp}</footprint>{dnp}</comp>')
+    b["netlist"].write_text(net)
+    (tmp_path / "pos.csv").write_text(POS)
+    (tmp_path / "bom.csv").write_text(BOM)
+    return tmp_path / "pos.csv", tmp_path / "bom.csv"
+
+
+def test_assembly_file_edits():
+    for i, cells in faults.csv_rows(POS)[1:]:
+        assert faults.put_row(POS, i, cells, False) == POS          # KiCad's quoting kept
+    for i, cells in faults.csv_rows(BOM):
+        assert faults.put_row(BOM, i, cells, True) == BOM
+    assert faults.put_row(BOM, 2, None, True) == BOM.replace('"R2","1k","Test:R_THT","1",""\n', "")
+    inch = faults.pos_in_inches(POS)
+    assert '"R1","10k","R_SMD",0.393701,0.393701,0.000000,top' in inch and inch.startswith("Ref,Val,")
+
+
+def test_assembly_mutants(tmp_path):
+    b = make_board(tmp_path / "two")
+    cpl, bom = _with_assembly(b, tmp_path)
+    board = faults.Board("two", b["gerbers"], b["netlist"], b["pcb"], cpl, bom)
+    r = faults.run_board(board, samples=3, seed=1)
+    assert "skipped" not in r and r["baseline"]["assembly"] == {"exit": 0, "found": []}
+    got = {}
+    for m in r["mutants"]:
+        got.setdefault(m["fault"], []).append(m)
+    expected = {"CPL row missing": "CPL-MISSING", "CPL part rotated 90 degrees": "CPL-ROT",
+                "CPL part on the other side": "CPL-SIDE", "CPL written in inches (no unit stated)": "CPL-UNITS",
+                "BOM row missing": "BOM-MISSING", "BOM fitted part marked DNP": "BOM-MISSING",
+                "BOM DNP part fitted": "BOM-DNP", "BOM values swapped": "BOM-VALUE",
+                "BOM footprint changed": "BOM-FOOTPRINT"}
+    expected.update({f"CPL part moved {s} mm": "CPL-POS" for s in faults.SHIFTS_MM})
+    for fault, kind in expected.items():
+        assert got[fault] and all(m["verdict"] == "FAIL" and m["checks"]["assembly"]["found"] == [kind]
+                                  for m in got[fault]), fault
+    assert {m["detail"] for m in got["CPL row missing"]} == {"R1", "R2"}      # U1 is DNP: leaving it out is no fault
+    assert [m["detail"] for m in got["BOM DNP part fitted"]] == ["U1"]
+    assert "CPL part rotated 180 degrees" not in got                          # no part with three pads
+    # the Gerber faults are judged as before: the assembly files are unchanged there and pass
+    assert all(m["checks"]["assembly"] == {"exit": 0, "found": []} for m in r["mutants"]
+               if not m["fault"].startswith(("CPL", "BOM")))
+    # drawn last: the earlier mutants are the same with or without the assembly files
+    plain = faults.mutants(faults.Board("two", b["gerbers"], b["netlist"], b["pcb"]), 3, random.Random("1:two"))
+    both = faults.mutants(board, 3, random.Random("1:two"))
+    assert [(m.fault, m.detail) for m in both[:len(plain)]] == [(m.fault, m.detail) for m in plain]
+    assert all(m.fault.startswith(("CPL", "BOM")) for m in both[len(plain):])

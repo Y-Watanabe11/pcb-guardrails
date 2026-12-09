@@ -36,6 +36,17 @@ re-export to "make it pass" without saying so: the point is to check what the fa
 7. Design freeze (when the project has a freeze record): `pcb-guardrails freeze check <freeze.json>` after every
    tool run that could write files. Report EQUIVALENT files as rewritten (not as unchanged) and CHANGED files with
    their listed changes. Do not re-record (`freeze record --force`) to make it pass; that is the human's decision.
+8. Assembly (when the board is to be assembled): check **the exact BOM and position (pick-and-place) files that
+   will be uploaded**: `pcb-guardrails assembly --netlist <tmp>/board.net.xml --pcb <board>.kicad_pcb --cpl <pos file> --bom <bom csv> --json <tmp>/assembly.json`.
+   If the command does not exist, the installed version is older than the assembly check: say the assembly files
+   were not checked. Spreadsheets (`.xlsx`) are not read; ask for a CSV export of the same file.
+   - CPL-ROT on many parts usually means the assembler's own rotations. Ask the human for the assembler's rotation
+     table and pass it with `--rotation-offsets` (Ref or Footprint, and Offset); never write offsets from memory.
+   - CPL-UNITS: the CSV is in inches and states no unit. Ask which unit the assembler reads before passing
+     `--cpl-units in`; re-exporting in mm is the human's call.
+   - CPL-OFFSET: every part is moved by one offset. Ask whether the assembler expects that origin, or whether the
+     board moved after the export; pass `--cpl-offset` only on the human's word.
+   - `--smd-only` only when the human says through-hole parts are not placed by the assembler.
 
 Write outputs to a scratch/temporary folder, not into the project, unless asked.
 
@@ -49,7 +60,9 @@ Write outputs to a scratch/temporary folder, not into the project, unless asked.
   compared (no such files in the folder, two files for one side, a polarity the tool does not read): say that this
   solder mask or paste was not checked.
 - `pads of parts not in the schematic` and `copper islands without pads` are warnings: list them and let the
-  human decide.
+  human decide. So are `assembly`'s CPL-DNP (a DNP part in the position file) and NO-FOOTPRINT warnings.
+- `assembly` FAIL: report each problem with its reference. Do not edit the BOM or position file to make it pass;
+  regenerate it from the design only if the human asks, and check the new file again.
 
 ## Never
 

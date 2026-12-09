@@ -254,8 +254,9 @@ def render_netcheck(r, files, source: list[str] | None = None) -> str:
     not_checked = ["design rules: trace width, clearance, annular ring, hole sizes against the fab's limits "
                    "(pcb-guardrails dfm --rules <fab rules>)",
                    "whether pours cover enough area (pcb-guardrails fill --min LAYER=RATIO)",
-                   "silkscreen, assembly files (BOM / placement), and the mask and paste against the fab's limits "
-                   "(mask web width, stencil apertures)",
+                   "silkscreen, and the mask and paste against the fab's limits (mask web width, stencil apertures)",
+                   "the BOM and position (pick-and-place) file (pcb-guardrails assembly --netlist ... --pcb ... "
+                   "--cpl <pos file> --bom <bom csv>)",
                    "whether the schematic itself is right, or footprints match their datasheets"]
     if not r.drills_compared:
         not_checked.insert(0, "whether the drill files have exactly the board's holes and sizes (DRILL needs drill files, "

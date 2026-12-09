@@ -3,6 +3,34 @@
 Exit codes are part of the interface (0 pass, 1 fail, 2 not checked); every change to what they mean is listed
 under **Changed**.
 
+## [Unreleased]
+
+### Added
+
+- `assembly`: the BOM and the position (pick-and-place) file against the schematic's netlist and the `.kicad_pcb`.
+  Position file: a fitted BOM part missing (CPL-MISSING), a reference the board does not have (CPL-EXTRA) or listed
+  twice (CPL-DUP), a part more than 0.01 mm from its footprint (CPL-POS), at another angle (CPL-ROT, modulo 360,
+  plus the part's `--rotation-offsets` entry) or on the other side (CPL-SIDE); a CSV with no stated unit written in
+  inches (CPL-UNITS); every part moved by one offset (CPL-OFFSET). BOM: a fitted part missing or in a row marked
+  DNP (BOM-MISSING), a DNP part in a row not marked DNP (BOM-DNP), a reference the schematic does not have or keeps
+  out of the BOM (BOM-EXTRA), listed twice (BOM-DUP), a quantity other than the row's references (BOM-QTY), a value
+  other than the schematic's (BOM-VALUE), a footprint other than the board's (BOM-FOOTPRINT, by name). Reads
+  KiCad's position file (CSV, ASCII; mm or inches) and BOM (ranges such as `C501-C503`), and CSVs with JLCPCB's
+  column names (Designator, Mid X, Mid Y, Layer, Rotation; Comment, Designator, Footprint). The frame is found from
+  the rows: unit, page or drill / place origin, bottom X negated. Unreadable files, spreadsheets, and a file whose
+  rows match the board in no frame are exit 2.
+- Formats from `kicad-cli` 10.0.4's output and JLCPCB's help pages for BOM and pick-and-place files (last updated
+  2026-09-09). On the 17 public boards with a schematic, KiCad's own files pass in every form tried (204 runs),
+  except where they really differ from the design: an inch CSV (CPL-UNITS), a BOM grouped without DNP that marks
+  fitted parts DNP (One-Air-Max 27, tinytapeout-demo 20), and three parts vme-wren's board marks DNP and its
+  schematic does not. See `docs/public-boards.md`.
+- The `netcheck` agent report lists the BOM and position file among what it did not check, with the command.
+- Benchmark: position file and BOM faults (a row missing, a part moved 0.05 to 0.5 mm, turned 90 or 180 degrees or
+  on the other side, the CSV written in inches; a BOM row missing, a fitted part marked DNP, a DNP part fitted,
+  two values swapped, a footprint changed), drawn after the earlier faults from KiCad's default files. On the 12
+  public boards they add 665 mutants; `assembly` catches all 665, each with the finding written for it. The 1089
+  earlier mutants are drawn unchanged (100 MISSED, as before).
+
 ## [0.3.0] — 2026-12-09
 
 ### Added

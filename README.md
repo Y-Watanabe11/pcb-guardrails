@@ -47,6 +47,7 @@ Both are real output on synthetic boards (no real design involved). Reproduce th
 | `freeze` | A frozen file rewritten or changed by a later tool run (a "save" that dropped nets, a regenerated board, a re-export into the upload folder) | `freeze record` stores a SHA-256 and a fingerprint of what each file means; `freeze check` reports SAME / **EQUIVALENT** (bytes differ, geometry or content identical: new UUIDs, dates, aperture numbers, item order) / **CHANGED** / MISSING / NEW. |
 | `wrongnet` | A track or via touching a pad of **another net** in the `.kicad_pcb` (a track end on the neighbouring pad of a mirrored footprint) | Real pad shapes (rect, roundrect, oval, trapezoid, custom; absolute angles) against track and via copper, per copper layer; net-tie footprints respected. Database-side; `netcheck` sees the same short in the Gerbers. |
 | `libcheck` | A symbol or footprint that does not exist on disk, a disabled library, a symbol pin with no footprint pad | Resolves `Library:Name` through the project and global `sym-lib-table` / `fp-lib-table` (nested tables, `${VARS}`), reads the `.kicad_sym` / `.kicad_mod`, compares pin and pad **numbers**. On a parts list before generation, or on a schematic. |
+| `assembly` | A BOM or position (pick-and-place) file that does not match the design: a fitted part missing, a DNP part listed, a part moved, rotated or on the other side, a CSV written in inches, a value or footprint other than the schematic's / board's | Reads KiCad's position file (CSV or ASCII) and BOM, or CSVs with JLCPCB's column names, and compares them with the **schematic** netlist (fitted / DNP / excluded from the BOM, value) and the `.kicad_pcb` (position, angle, side, footprint, parts excluded from position files). The origin and bottom-side X are found from the rows; fab-specific rotations come from a file **you** give (`--rotation-offsets`). |
 | `dnp` | A DNP decision that did not reach the schematic or board; alternatives fitted together | Compares the DNP flag per part across `parts.csv`, `.kicad_sch` and `.kicad_pcb`; `--exclusive A,B` groups. Unclear values in the parts list (`DNP?`, `see D1`) stop the check. |
 | `layers` | Wrong or missing files in the upload folder | Shows how each file was classified (X2 `FileFunction`, falling back to Protel/KiCad extensions). |
 
@@ -95,6 +96,10 @@ pcb-guardrails layers   fab/gerbers
 pcb-guardrails netcheck fab/gerbers --netlist board.net.xml --pcb board.kicad_pcb --json netcheck.json --net-csv nets.csv
 pcb-guardrails fill     fab/gerbers --min In1.Cu=0.8          # a solid inner ground plane
 pcb-guardrails dfm      fab/gerbers --pcb board.kicad_pcb --rules my_fab_rules.json
+# assembled boards: the BOM and position file you will upload
+kicad-cli pcb export pos --format csv --units mm -o fab/pos.csv board.kicad_pcb
+kicad-cli sch export bom -o fab/bom.csv board.kicad_sch
+pcb-guardrails assembly --netlist board.net.xml --pcb board.kicad_pcb --cpl fab/pos.csv --bom fab/bom.csv
 ```
 
 ### Other CAD tools: IPC-D-356
@@ -265,6 +270,16 @@ report. The JSON output (`--json`) carries the same facts for programs.
   aperture limits and via tenting (the fab's rules). With no mask (or paste) file in the folder the layer is *not
   compared* and the output says so; so is a side with two such files, a mask file stating positive polarity
   and a paste file stating negative. Only one side's file missing is a MASK (PASTE) failure.
+- `assembly`: positions are the footprint's anchor and angles its stored angle, as KiCad writes them. A file that
+  uses the centre of the pads, or the assembler's own rotations, shows as CPL-POS / CPL-ROT; give the assembler's
+  rotations with `--rotation-offsets` (by reference or footprint name; from the assembler, never from memory). A
+  position CSV states no unit: inches (`kicad-cli`'s default) are CPL-UNITS unless `--cpl-units in`. Origins other
+  than the page and the drill / place origin are CPL-OFFSET unless `--cpl-offset`. A BOM row grouped with DNP parts
+  is marked DNP as a whole by KiCad: group by DNP too. BOM footprints are compared by name when written as
+  `library:name` (package names such as `0402` are not compared); values exactly (`--ignore-values` when the column
+  holds descriptions). Spreadsheets (`.xlsx`) are exit 2: save them as CSV. Variants: give the netlist of the
+  variant being built (not tried on a board with variants). Not checked: part numbers, quantities to order, the
+  assembler's stock and package names.
 - `libcheck`: KiCad-format libraries only (`.kicad_sym` files, `.pretty` folders); symbol libraries stored as a folder
   and other library types stop with exit 2. Units of one symbol share one footprint.
 - `wrongnet`: trapezoid pads are taken as their bounding rectangle and chamfered corners as square (both may
@@ -294,7 +309,9 @@ and closed them: an SMD pad whose flash is missing while a track still ends on i
 all passed by 0.2.4, which does not read those files. MASK and PASTE (0.3.0) catch every deleted opening or
 aperture, added paste, swapped side, shifted mask, missing file of one side and mask file used as paste (305), and
 37 of 48 paste shifts; the 11 smaller paste shifts pass, and so do the 19 mutants with both files of a kind deleted,
-which are reported as not compared. See
+which are reported as not compared. Faults in the position file and BOM add 665 more (a row missing, a part moved
+by 0.05 mm or more, turned, on the other side, a CSV in inches; a BOM row missing, a fitted part marked DNP,
+swapped values, a changed footprint): `assembly` catches all 665. See
 [`docs/benchmark.md`](https://github.com/Y-Watanabe11/pcb-guardrails/blob/main/docs/benchmark.md); a smaller run on
 the synthetic test board is part of CI.
 
@@ -306,8 +323,9 @@ the synthetic test board is part of CI.
   KiCad's public demo boards.
 - Next: IPC-D-356 files from other CAD tools (only KiCad's have been tried); `--format agent` for every command;
   speed on large boards (minutes for 5000+ pads).
-- v0.3: solder mask and paste files against the board's pads (MASK and PASTE, done in 0.3.0); assembly — JLCPCB
-  BOM/CPL helpers and per-part rotation offsets, 1:1 footprint print templates, headless LTspice batch runs.
+- v0.3: solder mask and paste files against the board's pads (MASK and PASTE, done in 0.3.0); the BOM and position
+  file against the schematic and board, with per-part rotation offsets (`assembly`, done, not released yet); 1:1
+  footprint print templates, headless LTspice batch runs.
 
 Related: [FabGate](https://pypi.org/project/fabgate/) wraps KiCad's DRC and schematic parity in a scored gate and
 checks that a fab package has its files; pcb-guardrails checks what is in those files. See
@@ -326,6 +344,9 @@ checks that a fab package has its files; pcb-guardrails checks what is in those 
 - 回路図との照合は KiCad（XML ネットリストと `.kicad_pcb`）。他の CAD は IPC-D-356 ネットリスト（基板側のネット）で照合できます。
 - ソルダーマスクとペーストのファイルも `.kicad_pcb` のパッドと照合します（MASK: 開口が必要なパッドがマスクで
   覆われている、PASTE: ペーストが抜けている・ペーストのないはずのパッドにある、片面のファイルがない）。
+- 部品実装のファイル（BOM と部品位置ファイル = CPL）も回路図と基板に照合します（`assembly`: 実装する部品の抜け、
+  DNP 部品の記載、位置・角度・面の違い、単位のない CSV がインチ、回路図と違う定数やフットプリント）。
+  基板メーカー固有の回転補正は、人が用意した表（`--rotation-offsets`）で与えます。
 - ほかに、ベタの抜け（`fill`）、ファブの規則値との比較と基板外の銅（`dfm`）、凍結したファイルの書き換え（`freeze`）、
   別ネットのパッドに触れる配線（`wrongnet`）、ライブラリの実在とピン番号（`libcheck`）、DNP の食い違い（`dnp`）。
 - `netcheck --format agent` は AI エージェントが読んで動けるように、判定・証拠・原因の候補・次の手順を順に出力します。
@@ -334,7 +355,9 @@ checks that a fab package has its files; pcb-guardrails checks what is in those 
   ずれはすべて検出。見逃す場合も数字で公開しています（`docs/benchmark.md`）。ベンチマークで見つかった死角
   （パッドの銅が消えても配線の端が残ると合格、ドリルの穴径が違っても合格）は PAD-PARTIAL と DRILL で塞ぎ、
   見逃しは 0.2.3 の 220 件から 70 件に。マスクとペーストのファイルの故障 372 件は、0.2.4 ではすべて見逃し
-  （ファイルを読んでいない）でしたが、0.3.0 の MASK と PASTE で 342 件を検出します。
+  （ファイルを読んでいない）でしたが、0.3.0 の MASK と PASTE で 342 件を検出します。BOM と部品位置ファイルの故障
+  665 件（行の抜け、0.05 mm 以上の位置ずれ、回転、面の違い、インチの CSV、DNP の付け間違い、定数の入れ替え、
+  フットプリントの変更）は `assembly` がすべて検出します。
 - インストール: `pip install pcb-guardrails`
 
 ## Citing

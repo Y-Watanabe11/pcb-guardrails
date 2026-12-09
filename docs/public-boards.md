@@ -150,6 +150,43 @@ U30, U78) draw their paste as shapes of their own, and their pads have no paste 
 not be there, 640 of these pads would be reported. Pads of a footprint that draws paste are therefore not checked for
 extra paste.
 
+## Assembly: BOM and position files (2026-12-09)
+
+`assembly` compares a BOM and a position (pick-and-place) file with the schematic's netlist and the board. The 17
+boards with a schematic (the scratch folder was rebuilt from the same archive, commit `595568f`) were exported with
+`kicad-cli` 10.0.4 in eight position-file forms and four BOM forms, and every file was checked: 204 runs. In the
+default files, 3713 position rows and 3592 BOM references were compared; every row lies on its footprint (to
+0.01 mm and 0.01 degree) in the frame KiCad describes: PosX = x, PosY = -y, Rot the footprint's stored angle.
+
+| Files | Result |
+|---|---|
+| position CSV in mm; ASCII in mm and in inches; with the drill / place origin; bottom X negated; SMD only (checked with `--smd-only`); DNP left out | pass on all 17, except vme-wren with DNP left out (below) |
+| position CSV in inches, `kicad-cli`'s default unit (a CSV does not state its unit) | CPL-UNITS on all 17: intended |
+| BOM: default (one row per reference); grouped by value, footprint and DNP; DNP left out | pass on all 17 |
+| BOM grouped by value and footprint only | BOM-MISSING on One-Air-Max (27 parts) and tinytapeout-demo (20): fitted parts in rows KiCad marks DNP because another part of the row is DNP. Counted again from the netlist: 27 and 20 |
+
+The frame (unit, origin, bottom X) is found by putting the rows on their footprints, so the origin needs no option:
+the drill / place origin was found on all 9 boards that set one, and the negated bottom X on all 11 boards with
+bottom parts.
+
+Found on the way:
+
+- vme-wren, DNP left out: Cage3, J1 and J13 are missing (CPL-MISSING). The board marks them DNP and the schematic
+  does not; `dnp` reports the same three. A real difference in the demo, so the report now says when the board
+  alone marks a missing part DNP.
+- One-Air-Max: with DNP left out, Battery1 and Solarpower1 stay in the position file (CPL-DNP warnings): DNP in
+  the schematic, fitted on the board (`dnp` agrees).
+- One-Air-Max has 6 footprints with an empty reference. KiCad writes `""` in the CSV and blank columns in the
+  ASCII form, where the package name was read as the reference (6 CPL-EXTRA). Fixed: a line with an empty
+  reference column is skipped in both.
+- On 9 boards (2060 parts) the schematic names footprints from KiCad's libraries (`Resistor_SMD:...`) and the board
+  from a project library (`footprints:...`, `wren:...`) with the same footprint name. BOM footprints are therefore
+  compared by name; the library nickname means nothing to an assembler.
+
+Not covered by the public boards: no board defines KiCad 10 variants (the netlist of the variant being built must
+be given), and JLCPCB-style files (Designator, Mid X, Mid Y, Layer, Rotation; Comment, Designator, Footprint) were
+checked only on synthetic boards (`tests/test_assembly.py`), as no exporter for them was run.
+
 ## Remaining conservative simplifications
 
 - `wrongnet` takes chamfered corners and trapezoids as full rectangles: it may over-report contact on those pads,

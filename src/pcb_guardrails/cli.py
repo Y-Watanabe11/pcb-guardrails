@@ -2,7 +2,8 @@
 
 Exit codes (stable, for agents and CI):
     0  all checks passed
-    1  a check failed (OPEN / SHORT / missing copper / rule violation / pour missing / frozen file changed / wrong-net pad)
+    1  a check failed (OPEN / SHORT / missing copper / rule violation / pour missing / frozen file changed / wrong-net pad /
+       BOM or position file wrong)
     2  the input could not be checked (unsupported Gerber feature, missing file, bad arguments)
 A result of 2 must never be read as "probably fine".
 """
@@ -15,6 +16,7 @@ import sys
 from pathlib import Path
 
 from . import __version__
+from .assembly import run_assembly
 from .dfm import SPACING_KEYS, active_rules, apply_rules, edge_problems, run_dfm, unjudgeable
 from .dnp import run_dnp
 from .fill import run_fill
@@ -375,6 +377,37 @@ def cmd_dnp(a) -> int:
     return PASS if r.ok else FAIL
 
 
+def _offset(s: str) -> tuple[float, float]:
+    try:
+        x, y = (float(v) for v in s.split(","))
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"expected DX,DY in mm, e.g. 10,-5; got {s!r}") from None
+    return x, y
+
+
+def cmd_assembly(a) -> int:
+    r = run_assembly(a.netlist, a.pcb, a.cpl, a.bom, smd_only=a.smd_only, units=a.cpl_units, offset=a.cpl_offset,
+                     rotation_offsets=a.rotation_offsets, values=not a.ignore_values)
+    c = r.counts
+    print(f"schematic parts {c['schematic_parts']}: fitted and in the BOM {c['fitted_in_bom']}, DNP {c['dnp']}; "
+          f"board footprints {c['footprints']}, to place {c['to_place']}")
+    if r.cpl:
+        f = r.cpl.get("frame")
+        how = (f"{f['unit']}, {f['origin']}" + (", bottom X negated" if f["bottom_x_negated"] else "")) if f else "-"
+        print(f"position file {r.cpl['file']} ({r.cpl['kind']}, {r.cpl['rows']} rows): {how}")
+    if r.bom:
+        print(f"BOM {r.bom['file']} ({r.bom['rows']} rows, {r.bom['references']} references)")
+    for p in r.problems:
+        print(f"  FAIL {p['problem']}" + (f" {p['ref']}" if p["ref"] else "") + f": {p['text']}")
+    for w in r.warnings:
+        print(f"  WARN {w['problem']} {w['ref']}: {w['text']}")
+    for n in r.notes:
+        print(f"  NOTE {n}")
+    _write_json(a.json, r.to_dict())
+    print("PASS" if r.ok else "FAIL")
+    return PASS if r.ok else FAIL
+
+
 def cmd_freeze_record(a) -> int:
     out = Path(a.output)
     if out.exists() and not a.force:
@@ -484,6 +517,21 @@ def main(argv=None) -> int:
                    help="parts that must never be fitted together (repeatable)")
     p.add_argument("--json")
     p.set_defaults(fn=cmd_dnp)
+
+    p = sub.add_parser("assembly", help="BOM and position (pick-and-place) file vs. the schematic and the board")
+    p.add_argument("--netlist", required=True, help="KiCad XML netlist (of the variant being built)")
+    p.add_argument("--pcb", required=True, help=".kicad_pcb")
+    p.add_argument("--cpl", help="position file: KiCad CSV / ASCII, or a CSV with Designator, Mid X, Mid Y, Layer, Rotation")
+    p.add_argument("--bom", help="BOM CSV: KiCad's (Refs, Value, Footprint, Qty, DNP) or Comment, Designator, Footprint")
+    p.add_argument("--smd-only", action="store_true", help="only SMD parts are expected in the position file")
+    p.add_argument("--cpl-units", choices=("mm", "in"), help="unit of a position CSV that states none (default: found)")
+    p.add_argument("--cpl-offset", type=_offset, metavar="DX,DY",
+                   help="the position file is the page-origin positions moved by DX,DY mm (an origin KiCad does not write)")
+    p.add_argument("--rotation-offsets", metavar="CSV",
+                   help="the assembler's rotations: Ref or Footprint, and Offset (degrees added to the board's angle)")
+    p.add_argument("--ignore-values", action="store_true", help="the BOM's value column holds descriptions: not compared")
+    p.add_argument("--json")
+    p.set_defaults(fn=cmd_assembly)
 
     p = sub.add_parser("freeze", help="design freeze: record fingerprints of frozen files, then check nothing changed")
     fsub = p.add_subparsers(dest="freeze_cmd", required=True)
