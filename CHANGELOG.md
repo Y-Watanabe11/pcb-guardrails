@@ -3,6 +3,42 @@
 Exit codes are part of the interface (0 pass, 1 fail, 2 not checked); every change to what they mean is listed
 under **Changed**.
 
+## [Unreleased]
+
+### Added
+
+- `netcheck` MASK: every pad the `.kicad_pcb` gives a solder mask opening must be open (at least 99 %) in that
+  side's mask file, over the opening KiCad plots for it: the pad's shape grown or shrunk by its mask margin (pad,
+  else footprint, else board; in KiCad 8 files a margin of 0 means "not set"). Where the opening is larger than the
+  pad, the pad itself must be open. A side's mask file missing while the other side's is there is a failure.
+- `netcheck` PASTE: every pad with paste must have it over at least 90 % of its aperture (margin + size x ratio
+  along each axis); a pad with copper and no paste must not have paste on more than 5 % of it; a side's paste file
+  missing while the other side's is there is a failure. Pads whose footprint draws paste itself (windowpane paste)
+  and pads near paste drawn on the board are not checked for extra paste.
+- Openings worked out from KiCad's source (`pad.cpp`, `plot_board_layers.cpp`, commit `595568f`) and checked against
+  `kicad-cli` 10.0.4's plots of a synthetic board with the cases the public boards lack, in KiCad 10 and KiCad 8
+  format: within 0.005 to 0.007 mm. Margins set by custom rules (`.kicad_dru`), trapezoid pads, padstacks and custom
+  pads whose shape cannot be read are checked at the pad's centre only.
+- No MASK or PASTE on the 19 public KiCad boards that load (21982 mask openings, 14601 paste apertures, 7181 pad
+  sides checked for extra paste), also with the export options `--no-x2`, `--disable-aperture-macros`,
+  `--precision 5` and `--no-protel-ext` on four of them.
+- `layers` lists the mask and paste files found.
+- Benchmark: mask and paste faults (a side's file missing, both missing, shifted, top and bottom swapped, an opening
+  or aperture missing, paste added to a pad without paste, the mask file used as paste), drawn after the earlier
+  faults. On the 12 public boards they add 372 mutants, all passed by 0.2.4; MASK and PASTE catch 342. Missed: 11
+  paste layers shifted by less than about a tenth of their narrowest aperture, and the 19 mutants with both files of
+  a kind deleted (not compared, with a NOTE). The 717 earlier mutants are drawn unchanged (70 MISSED, as before).
+
+### Changed
+
+- `netcheck` can exit 1 on MASK and PASTE. The summary line has MASK and PASTE counts, or `not compared` when no
+  layer of that kind was compared; each layer not compared (no such files in the folder, two files for one side, a
+  file stating the other polarity) is a NOTE.
+  JSON: `mask`, `paste`, `tech_compared`, `tech_notes`.
+- `netcheck --format agent`: MASK and PASTE problems with their likely causes; a mask or paste layer not compared
+  is listed under "not checked".
+- With `--ipc356`, MASK and PASTE are not checked (they need the `.kicad_pcb` pads); the output says so.
+
 ## [0.2.4] — 2026-12-04
 
 ### Added

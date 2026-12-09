@@ -16,7 +16,7 @@ re-export to "make it pass" without saying so: the point is to check what the fa
 1. Export the schematic netlist (KiCad):
    `kicad-cli sch export netlist --format kicadxml -o <tmp>/board.net.xml <board>.kicad_sch`
 2. Classify the files: `pcb-guardrails layers <gerber-folder>` — confirm every copper layer, the outline and the
-   drill file(s) are present.
+   drill file(s) are present, and for an assembled board the solder mask and paste files of each side.
 3. Connectivity: `pcb-guardrails netcheck <gerber-folder> --netlist <tmp>/board.net.xml --pcb <board>.kicad_pcb --format agent --json <tmp>/netcheck.json`
    — read the agent report, follow its "next" steps and RULES, and pass its problems to the human as listed.
    For a board from another CAD tool, use its IPC-D-356 netlist instead: `--ipc356 <board>.ipc` (no `--netlist` /
@@ -45,6 +45,9 @@ Write outputs to a scratch/temporary folder, not into the project, unless asked.
 - Exit 1: FAIL. Report every OPEN / SHORT / NO-COPPER / violation with its pads and coordinates. **Do not edit
   Gerbers or the board to fix it**; explain the likely cause and ask how to proceed.
 - Exit 2: NOT CHECKED. Report the message verbatim. Never describe it as passing or "probably fine".
+- `MASK not compared` or `PASTE not compared` in the summary, or a NOTE that a mask or paste layer was not
+  compared (no such files in the folder, two files for one side, a polarity the tool does not read): say that this
+  solder mask or paste was not checked.
 - `pads of parts not in the schematic` and `copper islands without pads` are warnings: list them and let the
   human decide.
 

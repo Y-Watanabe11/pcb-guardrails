@@ -22,7 +22,7 @@ def check(tmp_path, rec, *extra):
 def test_untouched_files_pass(tmp_path):
     _, rec = freeze(tmp_path)
     code, r, _ = check(tmp_path, rec)
-    assert code == 0 and r["counts"]["SAME"] == 6 and r["counts"]["CHANGED"] == 0
+    assert code == 0 and r["counts"]["SAME"] == 10 and r["counts"]["CHANGED"] == 0
     assert json.loads(rec.read_text())["files"]["board.kicad_pcb"]["summary"]["net"] == 3
 
 
@@ -33,7 +33,9 @@ def test_regenerated_files_are_equivalent_not_same(tmp_path):
     assert code == 1  # a rewrite of a frozen file is reported by default
     assert {p: f["status"] for p, f in files.items()} == {
         "board.kicad_pcb": "EQUIVALENT", "board.net.xml": "SAME", "gerbers/board-B_Cu.gbl": "EQUIVALENT",
-        "gerbers/board-Edge_Cuts.gm1": "EQUIVALENT", "gerbers/board-F_Cu.gtl": "EQUIVALENT", "gerbers/board.drl": "EQUIVALENT"}
+        "gerbers/board-Edge_Cuts.gm1": "EQUIVALENT", "gerbers/board-F_Cu.gtl": "EQUIVALENT", "gerbers/board.drl": "EQUIVALENT",
+        "gerbers/board-F_Mask.gts": "EQUIVALENT", "gerbers/board-B_Mask.gbs": "EQUIVALENT",
+        "gerbers/board-F_Paste.gtp": "EQUIVALENT", "gerbers/board-B_Paste.gbp": "EQUIVALENT"}
     assert check(tmp_path, rec, "--allow-equivalent")[0] == 0
 
 

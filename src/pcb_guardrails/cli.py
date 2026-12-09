@@ -22,6 +22,7 @@ from . import freeze as _freeze
 from .gerber import UnsupportedInput, discover
 from .kicad import copper_name, load_board, load_footprints, load_net_ties, load_netlist, load_pcb, load_schematic
 from .libcheck import Item, Libraries, Vars, load_tables, run_libcheck
+from .maskpaste import load_tech
 from .parts import load_parts, natural_key
 from .agent_report import name, render_cannot, render_netcheck
 from .netcheck import run_netcheck
@@ -44,6 +45,9 @@ def cmd_layers(a) -> int:
     print(f"outline: {f.profile.name if f.profile else '(none)'}")
     print(f"legend:  {', '.join(f'{k}={v.name}' for k, v in f.legend.items()) or '(none)'}")
     print(f"drills:  {', '.join(p.name for p in f.drills) or '(none)'}")
+    for kind in ("Mask", "Paste"):
+        found = [f"{l}={', '.join(p.name for p in f.tech[l])}" for l in (f"F.{kind}", f"B.{kind}") if l in f.tech]
+        print(f"{kind.lower() + ':':<8} {', '.join(found) or '(none)'}")
     if not f.copper or not f.drills:
         print("CANNOT CHECK: copper layers or drill file missing")
         return CANNOT
@@ -61,8 +65,9 @@ def cmd_netcheck(a) -> int:
         if a.netlist:
             raise UnsupportedInput("give either --ipc356 or --netlist, not both")
         pads, vias, netlist, source, origin = _from_ipc356(a, files)
-        holes = None
+        holes, tech = None, None
         source.append("drill files not compared with the board's holes (DRILL needs --netlist and --pcb)")
+        source.append("mask and paste files not compared with the board's pads (MASK and PASTE need --netlist and --pcb)")
         ties = [(ref[:6], pins) for ref, pins in load_net_ties(a.pcb)] if a.pcb else []
         if not a.pcb:
             source.append("net ties not known (pass --pcb to read them from the board): a bridged solder jumper "
@@ -71,9 +76,11 @@ def cmd_netcheck(a) -> int:
         if not (a.netlist and a.pcb):
             raise UnsupportedInput("netcheck needs --netlist and --pcb (KiCad), or --ipc356 (any CAD tool)")
         pads, vias, holes = load_board(a.pcb)
+        tech = load_tech(a.pcb)
         netlist = load_netlist(a.netlist)
         ties = load_net_ties(a.pcb)
-    r = run_netcheck(files, pads, netlist, clearance_report=a.clearance_report, net_ties=ties, vias=vias, holes=holes)
+    r = run_netcheck(files, pads, netlist, clearance_report=a.clearance_report, net_ties=ties, vias=vias, holes=holes,
+                     tech=tech)
     if a.ipc356:
         from .ipc356 import same_pad_shorts
         r.shorts, warn = same_pad_shorts(r.shorts, origin)
@@ -81,7 +88,7 @@ def cmd_netcheck(a) -> int:
     if a.format == "agent":
         print(render_netcheck(r, files, source), end="")
     else:
-        for line in source:
+        for line in source + r.tech_notes:
             print(line if line.startswith("WARN ") else f"NOTE {line}")
         _print_netcheck_text(r, files, "board nets (IPC-D-356)" if a.ipc356 else "schematic nets")
     if a.net_csv:
@@ -125,6 +132,8 @@ def _print_netcheck_text(r, files, nets_label="schematic nets") -> None:
     print(f"OPEN {len(r.opens)} / SHORT {len(r.shorts)} / NO-COPPER {len(r.no_copper)} / PAD-PARTIAL {len(r.pad_partial)} / "
           f"BREAKOUT {len(r.breakouts)} / VIA-NO-HOLE {len(r.vias_without_hole)} / "
           f"DRILL {len(r.drill_mismatch) if r.drills_compared else 'not compared'} / "
+          f"MASK {len(r.mask) if r.compared('Mask') else 'not compared'} / "
+          f"PASTE {len(r.paste) if r.compared('Paste') else 'not compared'} / "
           f"pads of parts not in the schematic {len(r.not_in_netlist)} / copper islands without pads {len(r.islands)}")
     for o in r.opens:
         print(f"  OPEN  {o['net']}: " + " | ".join(", ".join(g) for g in o["groups"]))
@@ -147,6 +156,11 @@ def _print_netcheck_text(r, files, nets_label="schematic nets") -> None:
         print(f"  DRILL {d['what']} at {d['xy_kicad']} {words[d['problem']]}: board {d['design']}, drill files {d['file']}")
     if len(r.drill_mismatch) > 10:
         print(f"  DRILL ... {len(r.drill_mismatch) - 10} more")
+    for kind, items in (("MASK", r.mask), ("PASTE", r.paste)):
+        for e in items[:10]:
+            print(f"  {kind} {tech_words(e)}")
+        if len(items) > 10:
+            print(f"  {kind} ... {len(items) - 10} more")
     for b in r.breakouts[:10]:
         print(f"  BREAKOUT {b['layer']}: plated hole {b['d_mm']} mm at {b['xy_kicad']} only {b['covered']:.0%} covered by copper")
     if len(r.breakouts) > 10:
@@ -164,6 +178,23 @@ def _print_netcheck_text(r, files, nets_label="schematic nets") -> None:
         m = c["min"]
         if m:
             print(f"  {l}: smallest gap between different copper {m['mm']} mm ({' / '.join(m['between'])}) at {m['at_kicad']}")
+
+
+def tech_words(e: dict) -> str:
+    """One MASK / PASTE problem in words (without the MASK / PASTE label)."""
+    if e["problem"] == "no file":
+        what = "openings" if e["layer"].endswith("Mask") else "paste"
+        return (f"no {e['layer']} file: {e['pads']} pads of the board need {what} there "
+                f"({e['other']} is in the folder)")
+    at = f"{e['pad']} at {e['xy_kicad']} on {e['layer']}"
+    if e["problem"] == "covered":
+        return (f"{at}: only {e['open']:.0%} of the pad is open in the mask file; the board gives it an opening"
+                if e["open"] >= 0.005 else f"{at}: no mask opening in the file; the board gives it one")
+    if e["problem"] == "missing":
+        return f"{at}: no paste in the file; the board gives it paste"
+    if e["problem"] == "partial":
+        return f"{at}: paste on only {e['covered']:.0%} of its aperture"
+    return f"{at}: paste on {e['covered']:.0%} of the pad; the board gives it no paste"
 
 
 def cmd_dfm(a) -> int:

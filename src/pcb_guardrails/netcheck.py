@@ -6,6 +6,8 @@
     PAD-PARTIAL  an SMD pad only partly covered by copper: its flash is gone and a track end remains
     DRILL  a hole of the drill files that differs from the board: wrong size or slot, wrong plating, a pad or
            mounting hole without its hole, or a hole the board does not have
+    MASK   a pad covered by solder mask in the mask files although the board gives it an opening (see maskpaste.py)
+    PASTE  a pad without the paste the board gives it, or with paste the board does not give it (see maskpaste.py)
 
 Plated holes join copper on the layers their drill file names (``TF.FileFunction,Plated,1,2,Blind``): every layer
 for a through hole, only the stated pair for a blind or buried via. The CAD tool's own connectivity engine is never
@@ -25,6 +27,7 @@ from shapely.strtree import STRtree
 
 from .gerber import FabFiles, Hole, UnsupportedInput, hole_extent, parse_drill, parse_gerber
 from .kicad import DesignHole, Netlist, Pad, copper_name
+from .maskpaste import TechDesign, compare_tech
 
 
 VIA_HOLE_TOL_MM = 0.01   # a via and its drill hit: same position within the drill file's resolution (inch: 2.54 um)
@@ -180,11 +183,19 @@ class NetcheckResult:
     per_net: list[dict]
     clearance: dict[str, dict]
     drills_compared: bool = False   # DRILL ran: holes of the board were known (.kicad_pcb) and drill files were given
+    mask: list[dict] = field(default_factory=list)
+    paste: list[dict] = field(default_factory=list)
+    tech_compared: list[str] = field(default_factory=list)   # mask / paste layers compared with the board's pads
+    tech_notes: list[str] = field(default_factory=list)      # what of the mask / paste was not compared, and why
 
     @property
     def ok(self) -> bool:
         return not (self.opens or self.shorts or self.no_copper or self.breakouts or self.vias_without_hole
-                    or self.pad_partial or self.drill_mismatch)
+                    or self.pad_partial or self.drill_mismatch or self.mask or self.paste)
+
+    def compared(self, kind: str) -> bool:
+        """MASK or PASTE ran for at least one layer (or found a layer file missing)."""
+        return any(l.endswith(kind) for l in self.tech_compared) or bool(self.mask if kind == "Mask" else self.paste)
 
     def to_dict(self) -> dict:
         return {"ok": self.ok, **{k: v for k, v in self.__dict__.items()}}
@@ -324,12 +335,16 @@ def compare_drills(holes: list[Hole], design: list[DesignHole]) -> list[dict]:
 
 def run_netcheck(files: FabFiles, pads: list[Pad], netlist: Netlist,
                  clearance_report: float = 0.2, net_ties: list[tuple[str, frozenset[str]]] = (),
-                 vias: list | None = None, holes: list[DesignHole] | None = None) -> NetcheckResult:
+                 vias: list | None = None, holes: list[DesignHole] | None = None,
+                 tech: TechDesign | None = None) -> NetcheckResult:
     """``vias``: the board's vias (positions from the .kicad_pcb); each must have a plated hole in the drill files.
     A missing stitching via changes no connectivity, so OPEN cannot catch it.
 
     ``holes``: every hole of the board (from the .kicad_pcb); the drill files must have exactly these (DRILL).
     None skips the comparison (IPC-D-356 gives no hole sizes for every hole, and no unplated holes).
+
+    ``tech``: the board's pads with their mask and paste openings (``maskpaste.load_tech``); the mask and paste files
+    must match them (MASK / PASTE). None skips the comparison.
 
     ``net_ties``: (reference, pad numbers) groups of net-tie footprints (bridged solder jumpers, star-ground ties).
     Copper joining the schematic nets of one group is intended and reported as a tie, not a SHORT."""
@@ -477,7 +492,10 @@ def run_netcheck(files: FabFiles, pads: list[Pad], netlist: Netlist,
         if not any(Point(plated[int(i)].xy).distance(pt) <= VIA_HOLE_TOL_MM for i in near):
             vias_without_hole.append({"xy_kicad": [round(v.xy[0], 3), round(-v.xy[1], 3)], "drill_mm": v.drill})
     drill_mismatch = compare_drills(cu.holes, holes) if holes is not None and files.drills else []
+    tr = compare_tech(files, tech) if tech is not None else None
     return NetcheckResult(len(pads), len(net_clusters), opens, shorts, no_copper, ties, tiny,
                           sorted(pinless_joined, key=lambda d: d["pad"]), breakouts, vias_without_hole,
                           sorted(pad_partial, key=lambda d: d["pad"]), drill_mismatch, not_in_netlist, islands, per_net, clearance,
-                          drills_compared=holes is not None and bool(files.drills))
+                          drills_compared=holes is not None and bool(files.drills),
+                          mask=tr.mask if tr else [], paste=tr.paste if tr else [],
+                          tech_compared=tr.compared if tr else [], tech_notes=tr.notes if tr else [])

@@ -16,7 +16,7 @@ as connected:
 ```
 $ pcb-guardrails netcheck demo/novia/gerbers --netlist demo/novia/board.net.xml --pcb demo/novia/board.kicad_pcb
 pads 5, schematic nets with pads 2, copper layers 2, drill files 1
-OPEN 1 / SHORT 0 / NO-COPPER 0 / PAD-PARTIAL 0 / BREAKOUT 0 / VIA-NO-HOLE 1 / DRILL 0 / pads of parts not in the schematic 0 / copper islands without pads 0
+OPEN 1 / SHORT 0 / NO-COPPER 0 / PAD-PARTIAL 0 / BREAKOUT 0 / VIA-NO-HOLE 1 / DRILL 0 / MASK 0 / PASTE 0 / pads of parts not in the schematic 0 / copper islands without pads 0
   OPEN  B: R1.1 | R2.2
   VIA-NO-HOLE via (0.3 mm drill) at [15.0, -14.0] in the board data has no plated hole in the drill files
 FAIL
@@ -41,7 +41,7 @@ Both are real output on synthetic boards (no real design involved). Reproduce th
 
 | Command | Catches | How |
 |---|---|---|
-| `netcheck` | **OPEN** (a net split into pieces), **SHORT** (two nets on one piece of copper), **NO-COPPER** (a pad with no copper in the files), **PAD-PARTIAL** (an SMD pad only partly covered by copper: its flash is missing and a track end remains), **BREAKOUT** (a plated hole only partly covered by copper on a layer: a shifted or mis-registered layer), **VIA-NO-HOLE** (a via of the board with no drill hit, e.g. a lost stitching via), **DRILL** (the drill files do not have exactly the board's holes: a hole of the wrong size, slot length or direction, or plating; a pad or mounting hole without its hole; a hole the board does not have), no-connect pins touching a net | Parses the Gerber copper layers and Excellon drills into geometry, joins copper through plated holes, and compares the resulting pieces with the **schematic** netlist. The CAD tool's connectivity engine is never used. Pad *positions* come from the `.kicad_pcb`; its nets are ignored. |
+| `netcheck` | **OPEN** (a net split into pieces), **SHORT** (two nets on one piece of copper), **NO-COPPER** (a pad with no copper in the files), **PAD-PARTIAL** (an SMD pad only partly covered by copper: its flash is missing and a track end remains), **BREAKOUT** (a plated hole only partly covered by copper on a layer: a shifted or mis-registered layer), **VIA-NO-HOLE** (a via of the board with no drill hit, e.g. a lost stitching via), **DRILL** (the drill files do not have exactly the board's holes: a hole of the wrong size, slot length or direction, or plating; a pad or mounting hole without its hole; a hole the board does not have), **MASK** (a pad the board gives a solder mask opening is covered by mask in the files; a side's mask file missing), **PASTE** (a pad's paste missing or only partly there; paste on a pad the board gives none; a side's paste file missing), no-connect pins touching a net | Parses the Gerber copper layers and Excellon drills into geometry, joins copper through plated holes, and compares the resulting pieces with the **schematic** netlist. The CAD tool's connectivity engine is never used. Pad *positions* come from the `.kicad_pcb`; its nets are ignored. The solder mask and paste files are compared with the openings KiCad plots for the board's pads (see [Limitations](#limitations)). |
 | `fill` | Pours / planes missing from the Gerbers (e.g. zones never filled before plotting — this exports cleanly, with no error) | Copper area per layer relative to the board area; fail below `--min LAYER=RATIO`. |
 | `dfm` | Values below your fab's minimums; **copper outside the board** | Measures trace widths, gaps **between conductors** and **within one conductor**, copper-to-edge, drill sizes, hole-to-hole, hole-to-edge, via and PTH annular rings, silk line widths. Judges them only against a rules file **you** fill in (`--rules`). Copper entirely off the board, or crossing the board edge, fails with or without rules (see [Board edge](#board-edge)). |
 | `freeze` | A frozen file rewritten or changed by a later tool run (a "save" that dropped nets, a regenerated board, a re-export into the upload folder) | `freeze record` stores a SHA-256 and a fingerprint of what each file means; `freeze check` reports SAME / **EQUIVALENT** (bytes differ, geometry or content identical: new UUIDs, dates, aperture numbers, item order) / **CHANGED** / MISSING / NEW. |
@@ -122,7 +122,8 @@ pcb-guardrails netcheck fab/gerbers --ipc356 board.ipc    # instead of --netlist
   possibly cut short (two different nets cut to one name are read as one net); pads whose cut reference and pin
   repeat with different nets are kept apart as `REF#n`.
 - Pass `--pcb` as well for a KiCad board to honour net ties; without it a net-tie footprint shows as SHORT.
-- PAD-PARTIAL and DRILL are not checked in this mode: pad and hole sizes are not read from the IPC file, and it has no unplated holes.
+- PAD-PARTIAL, DRILL, MASK and PASTE are not checked in this mode: pad and hole sizes are not read from the IPC file,
+  and it has no unplated holes and no mask or paste openings.
 - The IPC file says nothing about symbol pins. A footprint pad with no symbol pin (a MOSFET's drain tab) carries an
   unconnected net of its own and shows as SHORT with the copper it joins; the KiCad mode reads the symbol's pins and
   makes it a warning. A pad number one part repeats with a different net on each copy (KiCad does this for an
@@ -253,6 +254,17 @@ report. The JSON output (`--json`) carries the same facts for programs.
   share copper; a pin with no net must sit alone. A footprint pad the symbol has no pin for (read from the netlist's
   `<libparts>`, e.g. a MOSFET drain tab) is a warning naming the net its copper joins, not a FAIL. Copper a footprint draws between its own pads without declaring
   a net tie (a PCB trace fuse, for example) is a SHORT: the copper is really there.
+- `netcheck` MASK / PASTE: the openings the board asks for are worked out as KiCad 10 plots them: the pad's shape
+  grown or shrunk by the mask margin (pad, else footprint, else board), the paste aperture by margin + size x ratio
+  along each axis; in KiCad 8 files a margin of 0 means "not set". A pad's opening must be at least 99 % open and
+  its paste at least 90 % there; a pad without paste fails above 5 %. Checked only at the pad's centre: margins
+  set by custom rules (`.kicad_dru`), trapezoid pads, pads with per-layer shapes (padstacks), custom pads whose
+  shape cannot be read. Not checked for paste that should not be there: pads whose footprint draws paste itself
+  (a windowpane under an exposed pad) and pads near paste drawn on the board. Not checked at all: openings or
+  paste larger than designed, openings where the board has no pad, the mask web between openings, stencil
+  aperture limits and via tenting (the fab's rules). With no mask (or paste) file in the folder the layer is *not
+  compared* and the output says so; so is a side with two such files, a mask file stating positive polarity
+  and a paste file stating negative. Only one side's file missing is a MASK (PASTE) failure.
 - `libcheck`: KiCad-format libraries only (`.kicad_sym` files, `.pretty` folders); symbol libraries stored as a folder
   and other library types stop with exit 2. Units of one symbol share one footprint.
 - `wrongnet`: trapezoid pads are taken as their bounding rectangle and chamfered corners as square (both may
@@ -278,7 +290,11 @@ every fault inside the drill files (wrong unit, wrong tool size, swapped plating
 shifts up to 0.2 mm mostly pass because connectivity does not change. The benchmark found two blind spots of 0.2.3
 and closed them: an SMD pad whose flash is missing while a track still ends on it passed in 32 of 34 cases
 (PAD-PARTIAL now catches 33), and a drill tool of the wrong size passed in 53 of 53 (DRILL now catches all). In all,
-0.2.3 misses 220 of the 717 mutants and 0.2.4 misses 70. See
+0.2.3 misses 220 of the 717 mutants and 0.2.4 misses 70. Faults in the solder mask and paste files add 372 mutants,
+all passed by 0.2.4, which does not read those files. MASK and PASTE catch every deleted opening or aperture, added
+paste, swapped side, shifted mask, missing file of one side and mask file used as paste (305), and 37 of 48 paste
+shifts; the 11 smaller paste shifts pass, and so do the 19 mutants with both files of a kind deleted, which are
+reported as not compared. See
 [`docs/benchmark.md`](https://github.com/Y-Watanabe11/pcb-guardrails/blob/main/docs/benchmark.md); a smaller run on
 the synthetic test board is part of CI.
 
@@ -308,6 +324,8 @@ checks that a fab package has its files; pcb-guardrails checks what is in those 
 
 - 終了コードは 0 = 合格、1 = 不合格、2 = 確認できなかった（合格ではない）。判定していないものを合格とは表示しません。
 - 回路図との照合は KiCad（XML ネットリストと `.kicad_pcb`）。他の CAD は IPC-D-356 ネットリスト（基板側のネット）で照合できます。
+- ソルダーマスクとペーストのファイルも `.kicad_pcb` のパッドと照合します（MASK: 開口が必要なパッドがマスクで
+  覆われている、PASTE: ペーストが抜けている・ペーストのないはずのパッドにある、片面のファイルがない）。
 - ほかに、ベタの抜け（`fill`）、ファブの規則値との比較と基板外の銅（`dfm`）、凍結したファイルの書き換え（`freeze`）、
   別ネットのパッドに触れる配線（`wrongnet`）、ライブラリの実在とピン番号（`libcheck`）、DNP の食い違い（`dnp`）。
 - `netcheck --format agent` は AI エージェントが読んで動けるように、判定・証拠・原因の候補・次の手順を順に出力します。
@@ -315,7 +333,8 @@ checks that a fab package has its files; pcb-guardrails checks what is in those 
   短絡・ドリルファイルの中の故障（単位違い、穴径違い、めっきの入れ替え、長穴の向き、余分な穴、ずれ）・0.5 mm の層の
   ずれはすべて検出。見逃す場合も数字で公開しています（`docs/benchmark.md`）。ベンチマークで見つかった死角
   （パッドの銅が消えても配線の端が残ると合格、ドリルの穴径が違っても合格）は PAD-PARTIAL と DRILL で塞ぎ、
-  見逃しは 0.2.3 の 220 件から 70 件に。
+  見逃しは 0.2.3 の 220 件から 70 件に。マスクとペーストのファイルの故障 372 件は、0.2.4 ではすべて見逃し
+  （ファイルを読んでいない）でしたが、MASK と PASTE で 342 件を検出します。
 - インストール: `pip install pcb-guardrails`
 
 ## Citing

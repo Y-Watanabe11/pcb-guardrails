@@ -472,6 +472,11 @@ class FabFiles:
     profile: Path | None
     legend: dict[str, Path]               # 'Top' / 'Bot'
     drills: list[Path]
+    tech: dict[str, list[Path]] = field(default_factory=dict)   # 'F.Mask', 'B.Mask', 'F.Paste', 'B.Paste' -> files
+
+
+_TECH = {"Soldermask": "Mask", "Paste": "Paste"}
+_EXT_TECH = {".gts": "F.Mask", ".gbs": "B.Mask", ".gtp": "F.Paste", ".gbp": "B.Paste"}
 
 
 _EXT_COPPER = {".gtl": (1, "Top"), ".gbl": (99, "Bot")}
@@ -483,6 +488,7 @@ def discover(gerber_dir: str | Path) -> FabFiles:
     if not d.is_dir():
         raise UnsupportedInput(f"{d} is not a directory")
     copper, legend, drills, profile = [], {}, [], None
+    tech: dict[str, list[Path]] = {}
     for p in sorted(d.iterdir()):
         if not p.is_file():
             continue
@@ -499,6 +505,8 @@ def discover(gerber_dir: str | Path) -> FabFiles:
                 profile = p
             elif ff[0] == "Legend":
                 legend[ff[1]] = p
+            elif ff[0] in _TECH and len(ff) > 1 and ff[1] in ("Top", "Bot"):
+                tech.setdefault(f"{'F' if ff[1] == 'Top' else 'B'}.{_TECH[ff[0]]}", []).append(p)
             elif ff[0] in ("Plated", "NonPlated"):   # drill / rout data written as Gerber X2 (label Drill, Rout or Mixed)
                 drills.append(p)   # a drill file written as Gerber X2
             continue
@@ -510,6 +518,8 @@ def discover(gerber_dir: str | Path) -> FabFiles:
             profile = profile or p
         elif ext in (".gto", ".gbo"):
             legend["Top" if ext == ".gto" else "Bot"] = p
+        elif ext in _EXT_TECH:
+            tech.setdefault(_EXT_TECH[ext], []).append(p)
     copper.sort()
     if copper and copper[-1][0] == 99:  # extension fallback: renumber bottom
         n = len(copper)
@@ -517,4 +527,4 @@ def discover(gerber_dir: str | Path) -> FabFiles:
     nums = [c[0] for c in copper]
     if nums != list(range(1, len(nums) + 1)):
         raise UnsupportedInput(f"copper layers are not contiguous: {nums} in {d}")
-    return FabFiles(copper, profile, legend, drills)
+    return FabFiles(copper, profile, legend, drills, tech)

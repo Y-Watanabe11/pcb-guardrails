@@ -116,6 +116,40 @@ Found on the way: 54 pads (complex_hierarchy, RoyalBlue54L-Feather) have a drill
 0.4))`. A first version placed the hole at the pad position plus the offset and reported all 54 as missing; the drill
 files have every one of these holes at the pad position. KiCad's offset moves the pad's copper, not the hole.
 
+## MASK and PASTE: mask and paste files against the board's pads (2026-12-09)
+
+`netcheck` MASK and PASTE compare the solder mask and paste files with the openings KiCad plots for each pad (the
+pad's shape grown or shrunk by its margins, worked out from KiCad's source: `pcbnew/pad.cpp` and
+`pcbnew/plot_board_layers.cpp` at commit `595568f`). The 19 boards that load were exported again with their mask
+and paste layers (`--check-zones`, default options).
+
+| | Compared | Reported |
+|---|---|---|
+| mask openings | 21982 (rect 7465, rounded rect 6264, circle 6428, oval 1754, custom 71) | 0 |
+| paste apertures | 14601 (rect 6698, rounded rect 5960, circle 1723, oval 102, custom 118) | 0 |
+| pad sides with copper and no paste, checked for paste | 7181 (692 more skipped: their footprint draws paste itself) | 0 |
+
+Of 19069 pads, 979 have a mask margin above 0 and 258 a paste margin below 0 (13 of these apertures shrink to
+nothing, and none is expected). The least open probe was 99.98 % open. No board uses a negative mask margin, a
+trapezoid pad or a padstack; the custom rules files of jetson-agx-thor-baseboard and vme-wren set no mask or paste
+margin. On CM5_MINIMA_3, video, StickHub and jetson-agx-thor-baseboard the same holds for the export options
+`--no-x2`, `--disable-aperture-macros`, `--precision 5`, `--no-protel-ext` and `--no-x2 --no-protel-ext`: all four
+mask and paste files are found and compared, nothing is reported.
+
+The public boards lack the harder cases, so a synthetic board was written for them (in a scratch folder; the
+equivalent test boards are in `tests/test_mask_paste.py`): negative mask and paste margins set on the pad, the
+footprint and the board, paste ratios, rect / rounded rect / oval / circle / custom / trapezoid pads, a margin
+larger than the pad, a pad with paste and no copper, pads on the back. It was saved as a KiCad 10 file (version
+20250907) and as a KiCad 8 file (20240108, where a margin of 0 means "not set") and plotted with `kicad-cli` 10.0.4.
+Every probe lies inside the opening KiCad plotted (at least 99.98 % covered), and where the opening is smaller than
+the pad, within 0.005 to 0.007 mm of its edge (the probe is shrunk by 0.005 mm). The trapezoid is checked only at
+its centre; the opening shrunk to nothing is absent from KiCad's file too.
+
+Found on the way: on jetson-agx-thor-baseboard, the footprints of a connector (J18) and of five ICs (U5, U14, U21,
+U30, U78) draw their paste as shapes of their own, and their pads have no paste layer. Checked for paste that should
+not be there, 640 of these pads would be reported. Pads of a footprint that draws paste are therefore not checked for
+extra paste.
+
 ## Remaining conservative simplifications
 
 - `wrongnet` takes chamfered corners and trapezoids as full rectangles: it may over-report contact on those pads,

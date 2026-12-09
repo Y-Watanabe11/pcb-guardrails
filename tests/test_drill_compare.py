@@ -24,7 +24,7 @@ SLOT_ROUTED = "G00X5.0Y4.6\nM15\nG01X5.0Y5.4\nM16\nG05\n"
 
 
 def board(tmp_path, slot=SLOT_G85, hole="X5.0Y15.0\n", drill=lambda t: t, pcb=lambda t: t, mutate=()):
-    b = make_board(tmp_path, set(mutate))
+    b = make_board(tmp_path, set(mutate) | {"no_tech"})   # the extra pads have no openings in the mask files
     p = b["pcb"]
     p.write_text(pcb(p.read_text()[:-2] + EXTRA_PADS + ")\n"))
     d = b["gerbers"] / "board.drl"

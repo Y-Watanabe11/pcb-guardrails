@@ -13,7 +13,8 @@ by construction: the fab would build something other than the design. The result
 FAIL and NOT CHECKED both keep a bad board from being reported as passing; MISSED is the number that matters.
 
 Date: 2026-11-29. pcb-guardrails 0.2.3 and 0.2.4, which adds PAD-PARTIAL and DRILL (see below; the MISSED
-column is 0.2.4). Seed 1, 5 random samples per class and board.
+column is 0.2.4). Seed 1, 5 random samples per class and board. Mask and paste faults: 2026-12-09, with MASK and
+PASTE (not released yet; see [Mask and paste](#mask-and-paste-2026-12-09)).
 
 ## Faults
 
@@ -35,6 +36,20 @@ column is 0.2.4). Seed 1, 5 random samples per class and board.
 | extra hole | a hit of an existing tool added at a random point among the holes, at least 1 mm from every hole |
 | pad flash missing | the flash of one SMD pad deleted from its outer layer (random) |
 | short between neighbouring pads | a 0.1 mm stroke between two pads of different nets, drawn among the 50 closest such pairs of an outer layer; net-tie footprints excluded (random) |
+| mask file missing | one side's solder mask file deleted, the other side's kept |
+| mask files missing (both sides) | both solder mask files deleted |
+| mask layer shifted *d* mm | every coordinate of one side's mask file moved by *d* in x |
+| mask top and bottom swapped | the images of the two mask files exchanged (each file keeps its name and side) |
+| mask opening missing | the flash of one pad's opening deleted from the mask file (random) |
+| paste file missing, files missing (both sides), layer shifted, top and bottom swapped | as for the mask |
+| paste aperture missing | the flash of one pad's aperture deleted from the paste file (random) |
+| paste on a pad without paste | a round flash, 80 % of the pad's smaller side across, added on a pad that has copper and no paste and whose footprint draws no paste (random) |
+| mask file used as paste | one side's paste file replaced by its mask file, declared as paste (positive) |
+
+The mask and paste faults are drawn after all the others, so the earlier mutants keep their samples. Each must
+change what is built: a mask or paste file that draws nothing (the bottom paste of a board with parts on the top
+only) is not deleted, shifted or swapped, two files with the same image are not swapped or substituted, and paste is
+not added to a pad whose footprint draws paste itself (it may already be there).
 
 Checks run on every mutant: `netcheck` (Gerbers + drill against the KiCad schematic netlist, pad positions from
 the `.kicad_pcb`) and `fill`. `fill` is given a minimum for each layer that is a plane in the clean board:
@@ -140,12 +155,56 @@ Left out:
   with a drill offset) match, also in every drill export option tried on CM5_MINIMA_3 and video (see
   [public-boards.md](public-boards.md)). Not checked with `--ipc356`.
 
+### Mask and paste (2026-12-09)
+
+The same 12 boards, files and seed, with MASK and PASTE (the branch after 0.2.4) and the mask and paste faults. The
+717 earlier mutants were drawn again unchanged and gave the same verdicts (70 MISSED). The new faults add 372:
+
+| Fault | Mutants | FAIL | NOT CHECKED | MISSED |
+|---|---|---|---|---|
+| mask file missing | 23 | 23 | 0 | 0 |
+| mask layer shifted 0.05 mm | 23 | 23 | 0 | 0 |
+| mask layer shifted 0.1 mm | 23 | 23 | 0 | 0 |
+| mask layer shifted 0.2 mm | 23 | 23 | 0 | 0 |
+| mask layer shifted 0.5 mm | 23 | 23 | 0 | 0 |
+| mask top and bottom swapped | 7 | 7 | 0 | 0 |
+| mask opening missing | 57 | 57 | 0 | 0 |
+| paste file missing | 12 | 12 | 0 | 0 |
+| paste layer shifted 0.05 mm | 12 | 6 | 0 | 6 |
+| paste layer shifted 0.1 mm | 12 | 9 | 0 | 3 |
+| paste layer shifted 0.2 mm | 12 | 10 | 0 | 2 |
+| paste layer shifted 0.5 mm | 12 | 12 | 0 | 0 |
+| paste top and bottom swapped | 5 | 5 | 0 | 0 |
+| paste aperture missing | 32 | 32 | 0 | 0 |
+| paste on a pad without paste | 55 | 55 | 0 | 0 |
+| mask file used as paste | 22 | 22 | 0 | 0 |
+| mask files missing (both sides) | 12 | 0 | 0 | 12 |
+| paste files missing (both sides) | 7 | 0 | 0 | 7 |
+| **all** | **372** | **342** | **0** | **30** |
+
+0.2.4 does not read mask or paste files at all, so every one of these 372 mutants passes it. With the 717 earlier
+ones: 1089 mutants, 100 MISSED.
+
+- **Deleted openings and apertures, added paste, swapped sides, a side's file missing, the mask file used as
+  paste: all caught** (213 of 213).
+- **Mask shifted: all caught, even by 0.05 mm** (92 of 92). Most pads of these boards have a mask opening exactly
+  their size (margin 0), so any shift leaves part of a pad under mask. Whether a 0.05 mm shift matters is the fab's
+  mask registration, which the tool does not know; the files no longer say what the board says.
+- **Paste shifted: caught once the shift is more than about a tenth of the narrowest aperture's width** (a pad
+  needs 90 % of its paste). Missed: 0.05 mm on four layers whose narrowest aperture along the shift is 0.46 to 1 mm
+  wide (StickHub top, kit-dev-coldfire-xilinx_5213, multichannel_mixer and video bottom) and on both sides of
+  sonde_xilinx, whose narrowest paste aperture is 3.48 mm wide; 0.1 mm on kit-dev-coldfire-xilinx_5213 bottom (1 mm)
+  and sonde_xilinx; 0.2 mm on sonde_xilinx.
+- **Both files of a kind missing: passes, by design** (19). With no mask (paste) file at all, MASK (PASTE) is *not
+  compared*: the summary line says `not compared`, a NOTE gives the reason and the agent report lists it under "not
+  checked". `layers` shows which mask and paste files were found.
+
 ## Synthetic board (CI)
 
 `tests/test_benchmark.py` runs the benchmark on the two-layer test board (`tests/synth.py`) in every CI run. It
 asserts that empty layers, 0.5 mm shifts, the wrong drill unit, missing holes, shorts, missing pad flashes, wrong
-drill sizes, swapped plating and extra holes are all FAIL, and that
-missing files are FAIL or NOT CHECKED. It also checks that the four-layer plane board catches missing pours
+drill sizes, swapped plating, extra holes and the mask and paste faults above are all FAIL, that missing copper and
+drill files are FAIL or NOT CHECKED, and that a board with no mask or paste files at all passes. It also checks that the four-layer plane board catches missing pours
 through `fill`. With seed 1 and 5 samples:
 
 | Fault | Mutants | FAIL | NOT CHECKED | MISSED |
@@ -163,6 +222,20 @@ through `fill`. With seed 1 and 5 samples:
 | drill size +0.1 mm | 2 | 2 | 0 | 0 |
 | hole plating swapped | 2 | 2 | 0 | 0 |
 | extra hole | 5 | 5 | 0 | 0 |
+| mask file missing | 2 | 2 | 0 | 0 |
+| mask layer shifted 0.05 / 0.1 / 0.2 / 0.5 mm | 2 each | 2 each | 0 | 0 |
+| mask top and bottom swapped | 1 | 1 | 0 | 0 |
+| mask opening missing | 5 | 5 | 0 | 0 |
+| paste file missing | 1 | 1 | 0 | 0 |
+| paste layer shifted 0.05 / 0.1 / 0.2 / 0.5 mm | 1 each | 0 / 0 / 1 / 1 | 0 | 1 / 1 / 0 / 0 |
+| paste aperture missing | 2 | 2 | 0 | 0 |
+| paste on a pad without paste | 5 | 5 | 0 | 0 |
+| mask file used as paste | 2 | 2 | 0 | 0 |
+| mask files missing (both sides), paste files missing (both sides) | 1 each | 0 | 0 | 1 each |
+
+The mask openings of the synthetic board are exactly its pads (margin 0), so even a 0.05 mm shift uncovers part of
+a pad. With both mask (or paste) files gone, MASK (PASTE) is *not compared*: the summary line and a NOTE say so,
+the agent report lists it under "not checked", and `netcheck` still exits 0 when everything else passes.
 
 The synthetic board has no slots and no unplated holes; `tests/test_drill_compare.py` covers those. Each edit has its own test (a shift moves X / Y but not the relative arc offsets I / J; removing pours keeps
 strokes; ...). When an edit was broken on purpose, these tests failed.
@@ -184,3 +257,5 @@ repository.
   would be the independent reference there.
 - Export options other than KiCad's defaults: the edits expect `%FSLA` integer Gerbers and decimal Excellon.
 - `dfm`, `wrongnet`, `dnp`, `libcheck` and `freeze`: their faults are not in the fab files.
+- Mask and paste faults in the design (a pad's mask layer removed in the `.kicad_pcb`, a wrong margin): MASK and
+  PASTE take the board as the truth.

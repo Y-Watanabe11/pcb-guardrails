@@ -3,8 +3,9 @@
 Each mutant is a copy of a board's fab folder (Gerber + Excellon, as exported) with exactly one fault written into
 the files: a copper layer file missing or empty, the pours of a layer gone, a layer or the drill shifted, one hole
 missing, the drill read in the wrong unit, a drill tool of the wrong size, a hole's plating swapped, a slot turned,
-a hole added, a short between two neighbouring pads, a pad flash missing. Every
-mutant is a defect by construction: the fab would build something other than the design. ``netcheck`` (and
+a hole added, a short between two neighbouring pads, a pad flash missing; a solder mask or paste file missing,
+shifted, or of the other side, a mask opening or paste aperture missing, paste added to a pad that has none, the
+mask file used as the paste file. Every mutant is a defect by construction: the fab would build something other than the design. ``netcheck`` (and
 ``fill``, for layers that are planes in the clean board) then runs on the mutant, and the result is counted as
 
     FAIL          a check exited 1: the fault was found
@@ -37,8 +38,10 @@ from pathlib import Path
 
 from pcb_guardrails.cli import main as cli_main
 from pcb_guardrails.fill import run_fill
-from pcb_guardrails.gerber import discover, parse_drill
+from pcb_guardrails.gerber import discover, parse_drill, parse_gerber
 from pcb_guardrails.kicad import copper_name, load_net_ties, load_netlist, load_pcb
+from pcb_guardrails.maskpaste import load_tech
+from shapely.ops import unary_union
 
 SHIFTS_MM = (0.05, 0.1, 0.2, 0.5)
 # ASSUMPTION: a layer whose clean copper covers at least 30 % of the board is a plane, and the benchmark asks
@@ -49,6 +52,7 @@ SHORT_WIDTH_MM = 0.1
 SHORT_CANDIDATES = 50   # shorts are drawn between pads among the closest pairs of different nets
 TOOL_DELTA_MM = 0.1     # a drill tool written this much larger than the board's hole
 EXTRA_HOLE_CLEAR_MM = 1.0   # an added hole keeps this far from every hole of the board
+PASTE_DOT = 0.8          # paste added to a pad: a dot this fraction of the pad's smaller side across
 
 
 # ----------------------------------------------------------------------------- text-level edits
@@ -119,6 +123,46 @@ def drop_flash_at(text: str, xy: tuple[float, float], tol_mm: float = 0.001) -> 
         if m and abs(int(m.group(1)) / k - xy[0]) <= tol_mm and abs(int(m.group(2)) / k - xy[1]) <= tol_mm:
             return "".join(lines[:i] + lines[i + 1:])
     return None
+
+
+def has_image(text: str) -> bool:
+    """A Gerber file draws something: a flash, a stroke or a region."""
+    return any(op and re.search(r"D0?[13]\*", line) for _i, line, op in _operation_lines(text))
+
+
+def other_side(text: str) -> str:
+    """The same image declared for the other side (``Soldermask,Top`` <-> ``Soldermask,Bot``, likewise Paste)."""
+    return re.sub(r"(TF\.FileFunction,(?:Soldermask|Paste)),(Top|Bot)",
+                  lambda m: f"{m.group(1)},{'Bot' if m.group(2) == 'Top' else 'Top'}", text)
+
+
+def mask_as_paste(text: str) -> str:
+    """A solder mask file declared as the paste layer of the same side (openings read as paste)."""
+    return re.sub(r"TF\.FilePolarity,Negative", "TF.FilePolarity,Positive", re.sub(r"TF\.FileFunction,Soldermask,", "TF.FileFunction,Paste,", text))
+
+
+def same_image(a: str, b: str, tol_mm2: float = 1e-6) -> bool:
+    """Two Gerber files draw the same dark image (attributes and polarity statements aside)."""
+    with tempfile.TemporaryDirectory() as t:
+        images = []
+        for i, text in enumerate((a, b)):
+            f = Path(t) / f"{i}.gbr"
+            f.write_text(text, encoding="utf-8")
+            images.append(unary_union(parse_gerber(f).objects))
+    return images[0].symmetric_difference(images[1]).area <= tol_mm2
+
+
+def add_flash(text: str, xy: tuple[float, float], d: float) -> str:
+    """A dark round flash of diameter d (mm) at xy (Gerber frame), appended before M02."""
+    k = _gerber_scale(text)
+    unit_d = d / 25.4 if "%MOIN*%" in text else d
+    used = {int(n) for n in re.findall(r"%ADD(\d+)", text)}
+    n = max(used | {9}) + 1
+    cmd = f"%LPD*%\n%ADD{n}C,{unit_d:.6f}*%\nD{n}*\nX{round(xy[0] * k)}Y{round(xy[1] * k)}D03*\n"
+    i = text.rfind("M02*")
+    if i < 0:
+        raise ValueError("no M02 in the Gerber file")
+    return text[:i] + cmd + text[i:]
 
 
 @dataclass
@@ -302,6 +346,59 @@ def mutants(board: Board, samples: int, rng: random.Random) -> list[Mutant]:
     for p, text, i in rng.sample(pool, min(samples, len(pool))):
         add("slot turned 90 degrees", f"{p.name} line {i + 1}", [(p.name, turn_slot(text, i))])
     _extra_holes(drills, samples, rng, add)
+    if board.pcb and board.netlist:
+        out += _tech_mutants(board, files, samples, rng)
+    return out
+
+
+def _tech_mutants(board: Board, files, samples: int, rng: random.Random) -> list[Mutant]:
+    """Faults in the solder mask and paste files. Drawn after every other class (same seed, same earlier mutants).
+    Every mutant must change what is built: a file that draws nothing is not shifted, deleted or swapped, two files
+    with the same image are not swapped, and paste is not added to a pad whose footprint draws paste itself."""
+    out: list[Mutant] = []
+    add = lambda fault, detail, edits: out.append(Mutant(board.id, fault, detail, edits))  # noqa: E731
+    tech = {layer: (ps[0], _read(ps[0])) for layer, ps in sorted(files.tech.items()) if len(ps) == 1}
+    drawn = {layer: v for layer, v in tech.items() if has_image(v[1])}
+    for kind in ("Mask", "Paste"):
+        word = kind.lower()
+        for layer in (f"F.{kind}", f"B.{kind}"):
+            if layer not in drawn:
+                continue
+            path, text = drawn[layer]
+            add(f"{word} file missing", layer, [(path.name, None)])
+            for s in SHIFTS_MM:
+                add(f"{word} layer shifted {s} mm", layer, [(path.name, shift_gerber(text, s, 0.0))])
+        both = [tech[f"{s}.{kind}"] for s in "FB" if f"{s}.{kind}" in tech]
+        if len(both) == 2 and any(has_image(x[1]) for x in both):
+            add(f"{word} files missing (both sides)", ", ".join(x[0].name for x in both), [(x[0].name, None) for x in both])
+        if f"F.{kind}" in drawn and f"B.{kind}" in drawn and not same_image(drawn[f"F.{kind}"][1], drawn[f"B.{kind}"][1]):
+            (pf, tf), (pb, tb) = drawn[f"F.{kind}"], drawn[f"B.{kind}"]
+            add(f"{word} top and bottom swapped", f"{pf.name} <-> {pb.name}",
+                [(pf.name, other_side(tb)), (pb.name, other_side(tf))])
+    design = load_tech(board.pcb).pads
+    for kind, fault in (("Mask", "mask opening missing"), ("Paste", "paste aperture missing")):
+        pool = [(p, f"{s}.{kind}") for p in design for s in "FB" if p.on(f"{s}.{kind}") and f"{s}.{kind}" in drawn]
+        rng.shuffle(pool)
+        made = 0
+        for p, layer in pool:
+            if made >= samples:
+                break
+            path, text = drawn[layer]
+            new = drop_flash_at(text, p.xy_gerber)
+            if new is not None:
+                add(fault, f"{p.what} on {layer}", [(path.name, new)])
+                made += 1
+    pool = [(p, s) for p in design for s in "FB" if p.on(f"{s}.Cu") and not p.on(f"{s}.Paste")
+            and f"{s}.Paste" not in p.fp_paste and f"{s}.Paste" in tech and p.size and min(p.size) > 0]
+    for p, s in rng.sample(pool, min(samples, len(pool))):
+        path, text = tech[f"{s}.Paste"]
+        add("paste on a pad without paste", f"{p.what} on {s}.Paste",
+            [(path.name, add_flash(text, p.xy_gerber, PASTE_DOT * min(p.size)))])
+    for s in "FB":
+        if f"{s}.Mask" in drawn and f"{s}.Paste" in tech and not same_image(drawn[f"{s}.Mask"][1], tech[f"{s}.Paste"][1]):
+            path, text = tech[f"{s}.Paste"]
+            add("mask file used as paste", f"{drawn[f'{s}.Mask'][0].name} as {path.name}",
+                [(path.name, mask_as_paste(drawn[f"{s}.Mask"][1]))])
     return out
 
 
@@ -375,7 +472,7 @@ def _cli(args: list[str]) -> tuple[int, dict | None]:
 
 
 PROBLEM_KEYS = ("opens", "shorts", "no_copper", "pad_partial", "breakouts", "vias_without_hole", "drill_mismatch",
-                "tiny_holes")
+                "tiny_holes", "mask", "paste")
 
 
 def check(board: Board, fab: Path) -> dict:

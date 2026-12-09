@@ -126,6 +126,8 @@ def _file_level(rep, r) -> None:
                     causes, "re-export the drill files from the same board as the Gerbers; do not edit them; ask the human")
     if len(r.drill_mismatch) > MAX_ITEMS:
         rep.warnings.append(f"{len(r.drill_mismatch) - MAX_ITEMS} more DRILL differences (see --json)")
+    _tech(rep, "MASK", r.mask)
+    _tech(rep, "PASTE", r.paste)
     for b in r.breakouts[:MAX_ITEMS]:
         rep.problem("BREAKOUT", f"plated hole {b['d_mm']} mm only {b['covered']:.0%} covered by copper on {name(b['layer'])}",
                     [f"at {_xy(b['xy_kicad'])}"],
@@ -148,6 +150,48 @@ def _file_level(rep, r) -> None:
                     "compare the pad in the Gerber viewer with the board; ask the human before re-exporting")
     if len(r.pad_partial) > MAX_ITEMS:
         rep.warnings.append(f"{len(r.pad_partial) - MAX_ITEMS} more PAD-PARTIAL pads (see --json)")
+
+
+_TECH_WHY = {
+    ("MASK", "no file"): (["the layer was not selected when plotting", "the file was left out of the folder"],
+                          "is missing from the folder"),
+    ("MASK", "covered"): (["the mask file is older than the board, or from another board",
+                           "the mask layer was plotted with another origin, or shifted",
+                           "the top and bottom mask files are swapped", "the opening was removed from the file"],
+                          "is covered by solder mask in the files, but the board gives it an opening"),
+    ("PASTE", "no file"): (["the layer was not selected when plotting", "the file was left out of the folder"],
+                           "is missing from the folder"),
+    ("PASTE", "missing"): (["the paste file is older than the board, or from another board",
+                            "the top and bottom paste files are swapped", "the aperture was removed from the file"],
+                           "has no paste in the files, but the board gives it paste"),
+    ("PASTE", "partial"): (["the paste layer was plotted with another origin, or shifted",
+                            "the paste file is older than the board"],
+                           "has paste on only part of its aperture"),
+    ("PASTE", "extra"): (["the paste file is older than the board, or from another board",
+                          "the paste and mask files are mixed up", "paste added to the file by hand"],
+                         "has paste in the files, but the board gives it none"),
+}
+
+
+def _tech(rep, kind: str, items: list[dict]) -> None:
+    for e in items[:MAX_ITEMS]:
+        causes, what = _TECH_WHY[(kind, e["problem"])]
+        if e["problem"] == "no file":
+            rep.problem(kind, f"the {name(e['layer'])} file {what}",
+                        [f"{e['pads']} pads of the board need it", f"{name(e['other'])} is in the folder"], causes,
+                        "export the missing layer from the same board as the others; ask the human")
+            continue
+        share = e.get("open", e.get("covered"))
+        ev = [f"at {_xy(e['xy_kicad'])} on {name(e['layer'])}"]
+        if kind == "MASK":
+            ev.append(f"open in the mask file: {share:.0%} of the pad")
+        elif e["problem"] != "missing":
+            ev.append(f"paste on {share:.0%} of the {'aperture' if e['problem'] == 'partial' else 'pad'}")
+        rep.problem(kind, f"pad {name(e['pad'])} {what}", ev, causes,
+                    "re-export the mask and paste layers from the same board as the copper; do not edit the files; "
+                    "ask the human")
+    if len(items) > MAX_ITEMS:
+        rep.warnings.append(f"{len(items) - MAX_ITEMS} more {kind} problems (see --json)")
 
 
 def render_netcheck(r, files, source: list[str] | None = None) -> str:
@@ -198,16 +242,28 @@ def render_netcheck(r, files, source: list[str] | None = None) -> str:
     if r.drills_compared:
         checked.append("the drill files have exactly the board's holes: position, size, slot length and direction, "
                        "plating (DRILL)")
+    mask_l = [l for l in r.tech_compared if l.endswith("Mask")]
+    paste_l = [l for l in r.tech_compared if l.endswith("Paste")]
+    if mask_l:
+        checked.append(f"every pad the board gives a solder mask opening is open in the mask files ({names(mask_l)}) (MASK)")
+    if paste_l:
+        checked.append(f"every pad the board gives paste has it in the paste files ({names(paste_l)}), and no other pad "
+                       "has paste (PASTE)")
     checked += [f"note: {line}" for line in source or [] if not line.startswith("WARN ")]
     rep.warnings += [line[5:] for line in source or [] if line.startswith("WARN ")]
     not_checked = ["design rules: trace width, clearance, annular ring, hole sizes against the fab's limits "
                    "(pcb-guardrails dfm --rules <fab rules>)",
                    "whether pours cover enough area (pcb-guardrails fill --min LAYER=RATIO)",
-                   "solder mask, paste, silkscreen, assembly files (BOM / placement)",
+                   "silkscreen, assembly files (BOM / placement), and the mask and paste against the fab's limits "
+                   "(mask web width, stencil apertures)",
                    "whether the schematic itself is right, or footprints match their datasheets"]
     if not r.drills_compared:
         not_checked.insert(0, "whether the drill files have exactly the board's holes and sizes (DRILL needs drill files, "
                               "--netlist and --pcb)")
+    not_checked[:0] = r.tech_notes
+    if ipc:
+        not_checked.insert(0, "whether the mask and paste files match the board's pads (MASK and PASTE need --netlist "
+                              "and --pcb)")
     return rep.render(0 if r.ok else 1, checked, not_checked)
 
 

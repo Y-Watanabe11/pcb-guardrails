@@ -101,6 +101,23 @@ def test_slot_is_turned_about_its_centre(tmp_path):
     assert c == pytest.approx((5, 5)) and length == pytest.approx(1.6) and direction % 180 == pytest.approx(0, abs=1e-6)
 
 
+def test_mask_and_paste_edits(tmp_path):
+    b = make_board(tmp_path)
+    g = b["gerbers"]
+    fmask, bpaste = (g / "board-F_Mask.gts").read_text(), (g / "board-B_Paste.gbp").read_text()
+    assert faults.has_image(fmask) and not faults.has_image(bpaste)
+    assert "TF.FileFunction,Soldermask,Bot*" in faults.other_side(fmask)
+    assert faults.other_side(faults.other_side(fmask)) == fmask
+    assert faults.same_image(fmask, faults.other_side(fmask))       # attributes aside, the same image
+    assert not faults.same_image(fmask, (g / "board-B_Mask.gbs").read_text())
+    as_paste = faults.mask_as_paste(fmask)
+    assert "TF.FileFunction,Paste,Top*" in as_paste and "TF.FilePolarity,Positive*" in as_paste
+    out = tmp_path / "o.gbr"
+    out.write_text(faults.add_flash(bpaste, (25, 10), 0.8))
+    (obj,) = parse_gerber(out).objects
+    assert obj.centroid.coords[0] == pytest.approx((25, 10)) and obj.area == pytest.approx(3.14159 * 0.16, rel=0.01)
+
+
 def test_benchmark_on_the_synthetic_boards(tmp_path):
     b = make_board(tmp_path / "two")
     board = faults.Board("two", b["gerbers"], b["netlist"], b["pcb"])
@@ -112,10 +129,17 @@ def test_benchmark_on_the_synthetic_boards(tmp_path):
     # the faults these checks are built for: always caught
     for fault in ("layer empty", "layer shifted 0.5 mm", "drill in the wrong unit", "via hole missing",
                   "component hole missing", "short between neighbouring pads", "pad flash missing",
-                  "drill size +0.1 mm", "hole plating swapped", "extra hole"):
+                  "drill size +0.1 mm", "hole plating swapped", "extra hole",
+                  "mask file missing", "mask layer shifted 0.05 mm", "mask layer shifted 0.5 mm", "mask top and bottom swapped",
+                  "mask opening missing", "paste file missing", "paste layer shifted 0.2 mm", "paste aperture missing",
+                  "paste on a pad without paste", "mask file used as paste"):
         assert got[fault] == {"FAIL"}, fault
     for fault in ("layer file missing", "drill files missing"):
         assert got[fault] <= {"FAIL", "NOT CHECKED"}, fault
+    # no mask or paste file at all: not compared (a NOTE), so the fault passes netcheck
+    assert got["mask files missing (both sides)"] == got["paste files missing (both sides)"] == {"MISSED"}
+    assert "paste top and bottom swapped" not in got   # the bottom paste file draws nothing
+
     # the same seed gives the same mutants
     again = faults.run_board(faults.Board("two", b["gerbers"], b["netlist"], b["pcb"]), samples=3, seed=1)
     assert [m["detail"] for m in again["mutants"]] == [m["detail"] for m in r["mutants"]]
@@ -124,6 +148,21 @@ def test_benchmark_on_the_synthetic_boards(tmp_path):
     assert plane["plane_min"] == {"In1.Cu": pytest.approx(0.459, abs=1e-3)}
     pours = [m for m in plane["mutants"] if m["fault"] == "pours missing"]
     assert [m["verdict"] for m in pours] == ["FAIL"] and pours[0]["checks"]["fill"]["found"] == ["In1.Cu"]
+
+
+def test_mask_and_paste_mutants_change_the_board(tmp_path):
+    """No swap of two equal images, no paste added where the footprint draws paste anyway."""
+    b = make_board(tmp_path)
+    g = b["gerbers"]
+    (g / "board-B_Mask.gbs").write_text(faults.other_side((g / "board-F_Mask.gts").read_text()))   # same openings
+    pcb = b["pcb"].read_text()
+    i = pcb.index('(footprint "Test:TP"')   # U1 (copper, no paste): its footprint now draws paste on F.Paste
+    pcb = pcb[:i] + pcb[i:].replace("(pad ", '(fp_rect (start -1 -1) (end 1 1) (layer "F.Paste")) (pad ', 1)
+    b["pcb"].write_text(pcb)
+    ms = faults.mutants(faults.Board("two", g, b["netlist"], b["pcb"]), 50, random.Random("1:two"))
+    assert "mask top and bottom swapped" not in {m.fault for m in ms}
+    added = [m.detail for m in ms if m.fault == "paste on a pad without paste"]
+    assert sorted(added) == ["R2.1 on B.Paste", "R2.1 on F.Paste", "R2.2 on B.Paste", "R2.2 on F.Paste"]
 
 
 def test_clean_board_that_fails_is_skipped(tmp_path):

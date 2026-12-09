@@ -8,6 +8,9 @@
     net A: R1.2 -- top trace --> R2.1
     net B: R1.1 -- top --> via -- bottom --> R2.2
 
+    solder mask: an opening the size of each pad (R1, R2 and U1 on top, R2 on the bottom); paste on R1 only
+    (U1's pad has no paste layer, like a test point). Margins are 0: the board file sets none.
+
 Coordinates below are in the Gerber frame (y up); the .kicad_pcb gets y negated, as KiCad does.
 Mutations (names in ``mutate``) inject exactly one fault each, so a test can prove the checker notices it.
 ``regenerated`` is not a fault: the same board written again with a new date, new UUIDs, renumbered apertures and
@@ -87,6 +90,23 @@ def make_board(root: Path, mutate: frozenset[str] | set[str] = frozenset()) -> d
     (g / "board.drl").write_text(
         f"M48\n; DRILL file {date}\n; #@! TF.FileFunction,MixedPlating,1,2\nFMAT,2\nMETRIC\n"
         + "".join(tools) + "%\nG90\nG05\n" + "".join(hits) + "M30\n")
+
+    if "no_tech" not in mutate:   # solder mask (openings, negative polarity) and paste, as KiCad 10.0.4 plots them
+        ms = 0.3 if "mask_shift" in mutate else 0.0
+        r1_1 = "" if "mask_no_opening" in mutate else _xy(9 + ms, 10, 3)
+        fmask = "D11*\n" + r1_1 + _xy(11 + ms, 10, 3) + _xy(25 + ms, 10, 3) + "D12*\n" + _xy(19 + ms, 10, 3) + _xy(21 + ms, 10, 3)
+        bmask = "D12*\n" + _xy(19, 10, 3) + _xy(21, 10, 3)
+        fpaste = ("D11*\n" + _xy(9, 10, 3) + ("" if "paste_missing" in mutate else _xy(11, 10, 3))
+                  + (_xy(25, 10, 3) if "paste_extra" in mutate else ""))
+        if "paste_is_mask" in mutate:   # the mask file exported (or copied) as the paste layer
+            fpaste = fmask
+        neg = "%TF.FilePolarity,Positive*%\n" if "mask_positive" in mutate else "%TF.FilePolarity,Negative*%\n"
+        top, bot = ("Soldermask,Bot", "Soldermask,Top") if "mask_swapped" in mutate else ("Soldermask,Top", "Soldermask,Bot")
+        (g / "board-F_Mask.gts").write_text(_gerber(top, fmask, neg, date))
+        if "no_bottom_mask" not in mutate:
+            (g / "board-B_Mask.gbs").write_text(_gerber(bot, bmask, neg, date))
+        (g / "board-F_Paste.gtp").write_text(_gerber("Paste,Top", fpaste, "%TF.FilePolarity,Positive*%\n", date))
+        (g / "board-B_Paste.gbp").write_text(_gerber("Paste,Bot", "", "%TF.FilePolarity,Positive*%\n", date))
 
     uid = lambda i: f"{(0xbeef if regen else 0xcafe):08x}-0000-4000-8000-{i:012x}"  # noqa: E731
     k10 = "kicad10_nets" in mutate  # KiCad 10 form: no declarations, references by name
