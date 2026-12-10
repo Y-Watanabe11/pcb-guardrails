@@ -49,7 +49,7 @@ Both are real outputs from synthetic boards (no real design involved). Reproduce
 | `libcheck` | A symbol or footprint that does not exist on disk, a disabled library, a symbol pin with no footprint pad | Resolves `Library:Name` through the project and global `sym-lib-table` / `fp-lib-table` (nested tables, `${VARS}`), reads the `.kicad_sym` / `.kicad_mod`, compares pin and pad **numbers**. On a parts list before generation, or on a schematic. |
 | `assembly` | A BOM or position (pick-and-place) file that does not match the design: a fitted part missing, a DNP part listed, a part moved, rotated or on the other side, a CSV written in inches, a value or footprint other than the schematic's / board's | Reads KiCad's position file (CSV or ASCII) and BOM, or CSVs with JLCPCB's column names, and compares them with the **schematic** netlist (fitted / DNP / excluded from the BOM, value) and the `.kicad_pcb` (position, angle, side, footprint, parts excluded from position files). The origin and bottom-side X are found from the rows; fab-specific rotations come from a file **you** give (`--rotation-offsets`). |
 | `dnp` | A DNP decision that did not reach the schematic or board; alternatives fitted together | Compares the DNP flag per part across `parts.csv`, `.kicad_sch` and `.kicad_pcb`; `--exclusive A,B` groups. Unclear values in the parts list (`DNP?`, `see D1`) stop the check. |
-| `layers` | Wrong or missing files in the upload folder | Shows how each file was classified (X2 `FileFunction`, falling back to Protel/KiCad extensions). |
+| `layers` | Wrong or missing files in the upload folder; a copper layer the tools would not read | Shows how each file was identified (X2 `FileFunction`, Altium's stack position, Protel / KiCad / Horizon extensions, or `--layer`) and lists the files not read. A Gerber file that could be a copper layer and is not identified is exit 2. |
 
 Every check is proven by tests that inject one fault each into a small synthetic board — a deleted trace, an
 extra trace, a removed via drill, a missing layer file, a shifted layer, a schematic that changed after layout,
@@ -102,6 +102,47 @@ kicad-cli sch export bom -o fab/bom.csv board.kicad_sch
 pcb-guardrails assembly --netlist board.net.xml --pcb board.kicad_pcb --cpl fab/pos.csv --bom fab/bom.csv
 ```
 
+### Other CAD tools: which file is which layer
+
+Each file is identified only from what it states, in this order: `--layer` (below); the X2 file function (KiCad,
+LibrePCB, DipTrace; Altium and others when X2 is switched on); Altium's `G04 Layer_Physical_Order=n` comment, the
+copper layer's place in the stack, used only when every copper file has it; the Protel file extensions (`.GTL`,
+`.GBL`, `.Gn`, `.GKO` / `.GM1`, ...) and Horizon EDA's `.g<n>l`. `pcb-guardrails layers <folder>` shows the result,
+how each file was identified, and the files not read.
+
+What a tool does not write in its files, you give with `--layer FILE=FUNCTION` (on `layers`, `netcheck`, `fill`,
+`dfm`; repeatable; `*` and `?` allowed), as an X2 `.FileFunction` value. Take it from the CAD tool's own record of
+the export (Altium's `.EXTREP` lists each extension's layer and its `.DRR` each drill file's layer pair), not from a
+file name:
+
+```bash
+pcb-guardrails layers fab/ --layer "*.GM1=Profile,NP" --layer "*.TXT=MixedPlating,1,8"
+pcb-guardrails netcheck fab/ --ipc356 fab/board.ipc --drill-format "Through.drl=2:4"
+```
+
+These stop the check (exit 2) and name the files, rather than guess:
+- a Gerber file whose function is not known, unless the copper stack is known to be complete (the bottom layer's
+  number is stated in a file and every layer above it is there). `--layer FILE=Other,<what it is>` sets it aside;
+- an internal plane (`.GPn`) whose place in the stack is not stated;
+- a negative copper image: a file stating `FilePolarity,Negative`, or an Altium plane (`.GPn`) that states no
+  polarity (Altium draws its planes as negative images: the anti-pads and the pull-back from the edge). Reading
+  negative copper is not implemented;
+- two files that could each be the outline (Altium writes its keep-out layer as `.GKO`, the outline often as `.GM1`);
+- a drill file that says nothing about plating (EAGLE, Horizon): `Plated,1,<n>,PTH` or `NonPlated,1,<n>,NPTH` only if
+  every hole in it is that kind; and, on a board with more than two layers, one that names no layer span (Altium,
+  EasyEDA, Allegro): `MixedPlating,1,<n>` adds the span and keeps the plating marked in the file;
+- a drill file with integer coordinates and no number format (DipTrace; Allegro, which keeps the format in the
+  `nc_param.txt` it writes next to the drill file, read when it is in the folder): give the integer and decimal
+  digits of the CAD tool's drill export settings with `--drill-format FILE=I:D` (`,LZ` or `,TZ` if the file does not
+  say which zeros it leaves out). A wrong format moves the holes off the pads: the IPC-D-356 cannot be aligned
+  (exit 2) or the pads lose their holes (exit 1); it does not pass;
+- Allegro's route file (`.rou`): its slots and cut-outs are not read, and its bit sizes are only in a separate tool
+  file.
+
+Fifteen public fab packages from nine CAD tools were run through this; see
+[`docs/other-cad.md`](https://github.com/Y-Watanabe11/pcb-guardrails/blob/main/docs/other-cad.md) for what each
+needed and what still stops.
+
 ### Other CAD tools: IPC-D-356
 
 Any CAD tool that exports an IPC-D-356 netlist (the test netlist fabs use for electrical test) can be checked:
@@ -116,13 +157,23 @@ pcb-guardrails netcheck fab/gerbers --ipc356 board.ipc    # instead of --netlist
   The offset is found by putting the IPC file's plated holes onto the drill hits: at least 90 % must land, and no
   other offset may come within 10 points. Otherwise it is exit 2; give the offset with `--ipc356-offset DX,DY`
   (mm). The offset used is printed.
-- Read: records 317 (through-hole pad, via), 327 (surface pad, top `A01` or bottom), 367 (non-plated hole,
-  ignored), `N/C` pads (must sit alone on their copper), `UNITS CUST 0`. Anything else (other units, blind /
-  buried via records 307 / 027, conductor records) is exit 2.
-- The format comes from two exporters and their output (KiCad's `export_d356.cpp` and KiCad 10.0.4 files, the
-  EAGLE `ipc-d-356.ulp`), not from the IPC standard, which is sold by IPC. The fields after column 32 are read by
-  their letters because the exporters place them in different columns; the drill size is not used because they
-  write it in different units.
+- **The file must list every pad and via.** Every flash of the copper layers and every plated hole of the drill
+  files must have a record of the IPC file on it (or within 0.05 mm of it), or, for a hole, lie in a pad that has
+  one (LibrePCB gives a pad with several holes one record); otherwise it is exit 2, naming where.
+  A file that lists only some pads (a test point report, or one exported before the board last changed) cannot
+  show an open or a short at the pads it leaves out. When faults are found anyway they stand (exit 1), and the gap
+  is a warning (`IPC-UNLISTED`). Pads drawn as regions instead of flashed are not counted.
+- Read: records 317 (through-hole pad, via), 327 (surface pad, top `A01` or bottom), 367 and 317 with `U`
+  (non-plated hole, not a pad: KiCad writes 367, Altium 317 `U`), `N/C` pads (must sit alone on their copper); `UNITS CUST 0` and `UNITS CUST` (0.0001 inch),
+  `UNITS CUST 1` (0.001 mm); long net names through `NNAME` aliases. Records 379 (nets next to each other) and 389
+  (the board outline) are skipped with a note. A line with `0` in column 1 continues the record before it (Allegro
+  `017`, Altium `099`); it is not read, so it must repeat that record's net and position. Anything else (other
+  units, blind / buried via records 307, conductor records 378) is exit 2.
+- The format comes from the exporters and their output (KiCad's `export_d356.cpp` and KiCad 10.0.4 files, the
+  EAGLE `ipc-d-356.ulp`, LibrePCB's `d356netlistgenerator.cpp`, the reader in gerbonara, and files from Altium,
+  Allegro, DipTrace and LibrePCB boards: [docs/other-cad.md](docs/other-cad.md)), not from the IPC standard, which
+  is sold by IPC. The fields after column 32 are read by their letters because the exporters place them in
+  different columns; the drill size is not used because they write it in different units.
 - Net names are limited to 14 characters and references to 6. Nets whose names fill the field are reported as
   possibly cut short (two different nets cut to one name are read as one net); pads whose cut reference and pin
   repeat with different nets are kept apart as `REF#n`.
@@ -300,16 +351,31 @@ an instruction cannot pass for part of the report. The JSON output (`--json`) ca
   the board's nets through IPC-D-356. `fill`, `dfm` and `freeze` read Gerber / drill files from any tool.
 - Does not check what a pin *means* (`libcheck` compares pin and pad numbers only), footprint geometry against a datasheet, impedance,
   current capacity, creepage/clearance for high voltage, or anything electrical beyond connectivity.
-- Supported Gerber subset: RS-274X with X2 attributes, `%FSLA%`, mm or inch, circular/rect/obround/polygon
-  apertures with or without their round hole (a hole that does not fit strictly inside, or the deprecated rectangular
-  hole, is exit 2), aperture macros (primitives 1, 4, 5, 20, 21), regions, multi-quadrant arcs, dark and clear
-  polarity. Step-and-repeat, image transforms (`%LM/LR/LS%`) and single-quadrant arcs stop with exit 2.
+- Supported Gerber subset: RS-274X with X2 attributes, mm or inch, circular/rect/obround/polygon apertures with or
+  without their round hole (a hole that does not fit strictly inside, or the deprecated rectangular hole, is exit 2),
+  aperture macros (primitives 1, 4, 5, 7, 20, 21, and the deprecated 2 and 22), regions, multi-quadrant arcs, dark and
+  clear polarity. Deprecated forms older CAD tools write are read as the Gerber specification (2026.05, chapter 8)
+  describes them: `%FSLA%`, trailing zero omission (`%FST..%`), and a format with neither (`%FSAX25Y25%`, Altium) when
+  every coordinate has all its digits; `G70` / `G71` units; coordinates without an operation code after a D01 (more
+  D01s); `G54`, `G55`, `M01` (no effect); `%IN%`, `%LN%` (comments); draws with a rectangular aperture. The deprecated
+  image commands `%AS%`, `%IP%`, `%IR%`, `%MI%`, `%OF%`, `%SF%` are skipped only when they confirm the default
+  (`%IPPOS%`, `%OFA0B0%`, ...); anything else they say is exit 2, and so are `%IPNEG%`, arcs drawn in single-quadrant
+  mode (`G74`), incremental coordinates, step-and-repeat, `%LM/LR/LS%`, the moiré primitive (6), any extended command
+  not listed here, a file without `%FS%` or without a unit, and content after `M02`.
 - Drill files: Excellon with decimal coordinates, or integer coordinates when the digit format is stated (KiCad's
-  `; FORMAT={3:3/...}` comment or a `METRIC,TZ,000.000` header; leading / trailing zero suppression or kept
-  zeros); drill files written as Gerber X2 (`TF.FileFunction,Plated|NonPlated,...`). Plating comes from X2
-  `TA.AperFunction` or the file function; a mixed file without either (KiCad's "minimal header") stops with exit 2,
-  because plated and non-plated holes cannot be told apart. Plated holes below 0.01 mm join nothing and are
-  reported (KiCad writes a 0.00001 mm via drill as `T1C0.000`).
+  `; FORMAT={3:3/...}` comment, Altium's `;FILE_FORMAT=2:5` comment, a `METRIC,TZ,000.000` header, Allegro's
+  `nc_param.txt`, or `--drill-format`; leading / trailing zero suppression or kept zeros; a format stated twice in
+  two ways is exit 2); drill files written as Gerber X2 (`TF.FileFunction,Plated|NonPlated,...`). A coordinate left
+  out keeps its last value (Altium writes only the one that changed). Routs (`G00`, `M15`, `G01` lines and `G02` /
+  `G03` arcs with the radius `A`, as in Ucamco's XNC format, `M16`) are one hole each; `R` repeats a hole by a step.
+  Allegro's drill files without `M48`, whose tools are only `;Holesize` comments in order with `M00` between them,
+  are read with the number format from `nc_param.txt`; the plating comes from those lines, and each tool's
+  `Quantity` must be the number of holes read. The unit comes from `INCH` / `METRIC`, `M72` / `M71` or
+  `nc_param.txt` and is never assumed; `ICI,ON` (incremental) and `FMAT,1` are exit 2. Plating comes from X2
+  `TA.AperFunction`, `;TYPE=PLATED` / `;TYPE=NON_PLATED` (Altium, EasyEDA) or Allegro's `;Holesize` lines per tool,
+  or from the file function or `--layer`; a mixed file without either (KiCad's "minimal header") stops with exit 2,
+  because plated and non-plated holes cannot be told apart. Plated holes below 0.01 mm
+  join nothing and are reported (KiCad writes a 0.00001 mm via drill as `T1C0.000`).
 - Blind and buried vias: a plated hole joins only the copper layers its drill file names in the file function
   (`Plated,1,2,Blind`; KiCad writes one drill file per layer pair). On a board with more than two copper layers, a
   drill file that names no layer span is exit 2, and so is a span reaching past the copper layers found (a copper
@@ -400,7 +466,12 @@ the synthetic test board is part of CI.
 - v0.4 (in progress): speed on large boards (0.4.0: one `netcheck` of the 10- and 12-layer public boards takes 22
   and 33 s instead of 330 and 534 s, with identical results; `dfm` still about a minute there); running in CI
   (0.4.1: a GitHub Action, findings as GitHub annotations and SARIF, `--format agent` for every command); Gerber,
-  drill and IPC-D-356 files from other CAD tools (only KiCad's have been tried).
+  drill and IPC-D-356 files from other CAD tools (unreleased: deprecated Gerber forms read per the specification,
+  each file identified from what it states or `--layer`, tried on 15 packages from 9 tools, see
+  [`docs/other-cad.md`](https://github.com/Y-Watanabe11/pcb-guardrails/blob/main/docs/other-cad.md); IPC-D-356 as
+  Altium, Allegro, DipTrace and LibrePCB write it, and a check that the file lists every pad and via; the drill
+  files those packages write: Altium's left-out coordinates, LibrePCB's arc routs, Allegro's files without `M48`
+  and its `nc_param.txt`, and `--drill-format` for files that state no number format).
 - Later, not planned yet: 1:1 footprint print templates, headless LTspice batch runs.
 
 Related: [FabGate](https://pypi.org/project/fabgate/) wraps KiCad's DRC and schematic parity in a scored gate and
@@ -418,6 +489,13 @@ checks that a fab package has its files; pcb-guardrails checks what is in those 
 
 - 終了コードは 0 = 合格、1 = 不合格、2 = 確認できなかった（合格ではない）。判定していないものを合格とは表示しません。
 - 回路図との照合は KiCad（XML ネットリストと `.kicad_pcb`）。他の CAD は IPC-D-356 ネットリスト（基板側のネット）で照合できます。
+  IPC-D-356 ファイルが全部のパッドとビアを載せていないとき（テストポイントだけのレポートなど）は、載っていない
+  パッドの断線やショートが見えないので、合格にせず止まります（終了コード 2）。
+- 他の CAD のガーバーは、ファイルに書かれた情報（X2 属性、Altium の層の順番）だけで層を判別します。判別できない
+  ファイルが銅箔かもしれないときは推測せず止まり（終了コード 2）、`--layer ファイル=機能` での指定を求めます
+  （0.4.1 までは Altium の電源プレーン `.GP1` などを読まず、4 層基板を 2 層として合格にしていました）。
+  整数座標なのに桁数の書かれていないドリルファイル（DipTrace など）も推測せず止まり、CAD の出力設定の桁数を
+  `--drill-format ファイル=整数桁:小数桁` で求めます。
 - ソルダーマスクとペーストのファイルも `.kicad_pcb` のパッドと照合します（MASK: 開口が必要なパッドがマスクで
   覆われている、PASTE: ペーストが抜けている・ペーストのないはずのパッドにある、片面のファイルがない）。
 - 銅・マスク・ペーストの各層の位置ずれも検出します（SHIFT: 層のパッドとビアのフラッシュが、基板のパッド中心から

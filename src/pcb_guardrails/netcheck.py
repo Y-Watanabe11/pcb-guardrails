@@ -30,7 +30,7 @@ from shapely.geometry import LineString, Point, box
 from shapely.ops import unary_union
 from shapely.strtree import STRtree
 
-from .gerber import FabFiles, Hole, UnsupportedInput, hole_extent, parse_drill, parse_gerber
+from .gerber import FabFiles, Hole, UnsupportedInput, drill_holes, hole_extent, parse_gerber
 from .kicad import DesignHole, Netlist, Pad, copper_name
 from .maskpaste import TechDesign, compare_tech
 from .registration import find_shifts
@@ -122,6 +122,7 @@ class Copper:
     trees: dict[str, tuple[STRtree, list[int], list]] = field(default_factory=dict)
     hole_layers: list[frozenset[str]] = field(default_factory=list)   # per hole: the copper layers it joins
     flashes: dict[str, list] = field(default_factory=dict)            # per layer: (x, y) of its flashes
+    flash_shapes: dict[str, list] = field(default_factory=dict)       # per layer: the shape of each of those flashes
     _plated: tuple | None = field(default=None, repr=False)
 
     def joins(self, h_i: int, layer: str) -> bool:
@@ -163,18 +164,19 @@ def hole_span(h: Hole, n: int) -> tuple[int, int]:
 def build_copper(files: FabFiles) -> Copper:
     n = len(files.copper)
     items: list[tuple[str, object]] = []
-    flashes = {}
+    flashes, shapes = {}, {}
     for num, _side, path in files.copper:
         name = copper_name(num, n)
         layer = parse_gerber(path)
         items.extend((name, g) for g in layer.objects)
         flashes[name] = layer.flashes
-    holes = [h for p in files.drills for h in parse_drill(p)]
+        shapes[name] = layer.flash_shapes
+    holes = drill_holes(files)
     uf = _UF(len(items) + len(holes))
     by_layer = collections.defaultdict(list)
     for i, (l, _) in enumerate(items):
         by_layer[l].append(i)
-    cu = Copper([copper_name(c[0], n) for c in files.copper], items, holes, uf, flashes=flashes)
+    cu = Copper([copper_name(c[0], n) for c in files.copper], items, holes, uf, flashes=flashes, flash_shapes=shapes)
     for h in holes:
         if h.plated:
             a, b = hole_span(h, n)
@@ -303,6 +305,7 @@ class NetcheckResult:
     shifts: list[dict] = field(default_factory=list)         # layers off the board's pads by one offset (SHIFT)
     shift_compared: list[str] = field(default_factory=list)  # layers whose position was judged
     shift_notes: list[str] = field(default_factory=list)     # layers whose position was not judged, and why
+    unlisted: dict | None = None    # IPC-D-356 mode: flashes and plated holes no record of the file is on (ipc356)
 
     @property
     def ok(self) -> bool:
@@ -314,7 +317,7 @@ class NetcheckResult:
         return any(l.endswith(kind) for l in self.tech_compared) or bool(self.mask if kind == "Mask" else self.paste)
 
     def to_dict(self) -> dict:
-        return {"ok": self.ok, **{k: v for k, v in self.__dict__.items()}}
+        return {"ok": self.ok, **{k: v for k, v in self.__dict__.items() if not (k == "unlisted" and v is None)}}
 
 
 class _NetUF(dict):
@@ -475,7 +478,7 @@ def compare_drills(holes: list[Hole], design: list[DesignHole]) -> list[dict]:
 def run_netcheck(files: FabFiles, pads: list[Pad], netlist: Netlist,
                  clearance_report: float = 0.2, net_ties: list[tuple[str, frozenset[str]]] = (),
                  vias: list | None = None, holes: list[DesignHole] | None = None,
-                 tech: TechDesign | None = None) -> NetcheckResult:
+                 tech: TechDesign | None = None, listed: list | None = None) -> NetcheckResult:
     """``vias``: the board's vias (positions from the .kicad_pcb); each must have a plated hole in the drill files.
     A missing stitching via changes no connectivity, so OPEN cannot catch it.
 
@@ -487,7 +490,10 @@ def run_netcheck(files: FabFiles, pads: list[Pad], netlist: Netlist,
     (SHIFT). None skips both.
 
     ``net_ties``: (reference, pad numbers) groups of net-tie footprints (bridged solder jumpers, star-ground ties).
-    Copper joining the schematic nets of one group is intended and reported as a tie, not a SHORT."""
+    Copper joining the schematic nets of one group is intended and reported as a tie, not a SHORT.
+
+    ``listed``: in IPC-D-356 mode, where every record of the file is (``ipc356.listed_points``); the flashes and
+    plated holes with no record on them are returned in ``unlisted``."""
     cu = build_copper(files)
     outline = None
     if files.profile:
@@ -619,6 +625,11 @@ def run_netcheck(files: FabFiles, pads: list[Pad], netlist: Netlist,
     drill_mismatch = compare_drills(cu.holes, holes) if holes is not None and files.drills else []
     tr = compare_tech(files, tech) if tech is not None else None
     sr = find_shifts({**cu.flashes, **tr.flashes}, tech.pads, vias or []) if tech is not None else None
+    if listed is not None:
+        from .ipc356 import unlisted
+        unlisted_ = unlisted(cu, listed)
+    else:
+        unlisted_ = None
     return NetcheckResult(len(pads), len(net_clusters), opens, shorts, no_copper, ties, tiny,
                           sorted(pinless_joined, key=lambda d: d["pad"]), breakouts, vias_without_hole,
                           sorted(pad_partial, key=lambda d: d["pad"]), drill_mismatch, not_in_netlist, islands, per_net, clearance,
@@ -626,4 +637,4 @@ def run_netcheck(files: FabFiles, pads: list[Pad], netlist: Netlist,
                           mask=tr.mask if tr else [], paste=tr.paste if tr else [],
                           tech_compared=tr.compared if tr else [], tech_notes=tr.notes if tr else [],
                           shifts=sr.shifts if sr else [], shift_compared=sr.compared if sr else [],
-                          shift_notes=sr.notes if sr else [])
+                          shift_notes=sr.notes if sr else [], unlisted=unlisted_)

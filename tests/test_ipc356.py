@@ -50,8 +50,8 @@ def test_missing_via_hole(tmp_path, capsys):
 
 
 def test_other_units_cannot_be_checked(tmp_path, capsys):
-    code, _, out = run(tmp_path, capsys, units="CUST 1")
-    assert code == 2 and "units 'CUST 1' are not supported" in out
+    code, _, out = run(tmp_path, capsys, units="CUST 2")
+    assert code == 2 and "units 'CUST 2' are not supported" in out
 
 
 def test_unknown_record_cannot_be_checked(tmp_path, capsys):
@@ -61,8 +61,12 @@ def test_unknown_record_cannot_be_checked(tmp_path, capsys):
 
 
 def test_no_holes_to_align_cannot_be_checked_unless_offset_given(tmp_path, capsys):
+    """Through-hole records that give no drill (as Allegro writes some): nothing to align with, but every pad listed."""
     b = make_board(tmp_path)
-    ipc = make_d356(tmp_path / "board.ipc", drop={"R2.1", "R2.2", "via"})
+    no_drill = [d356_line(317, "/A", "R2", "1", (19 - 5, 10 + 3), None, 0),
+                d356_line(317, "/B", "R2", "2", (21 - 5, 10 + 3), None, 0),
+                d356_line(317, "/B", "VIA", "", (15 - 5, 14 + 3), None, 0)]
+    ipc = make_d356(tmp_path / "board.ipc", drop={"R2.1", "R2.2", "via"}, extra=no_drill)
     assert main(["netcheck", str(b["gerbers"]), "--ipc356", str(ipc)]) == 2
     assert "pass --ipc356-offset" in capsys.readouterr().err
     assert main(["netcheck", str(b["gerbers"]), "--ipc356", str(ipc), "--ipc356-offset", "5,-3"]) == 0
@@ -115,10 +119,13 @@ def test_netlist_and_ipc356_together_are_refused(tmp_path, capsys):
 def test_one_pad_number_repeated_with_different_nets_is_a_warning(tmp_path, capsys):
     """KiCad gives each copy of an unconnected, repeated pad number its own net (a thermal pad and its vias), and the
     footprint's copper joins them. Not a design fault: reported as a warning, not a SHORT."""
-    b = make_board(tmp_path, {"nc_short"})   # copper joins R2.2 and U1.1
+    b = make_board(tmp_path, {"nc_short"})   # copper joins R2.2 (and through it R1.1 and the via) to U1.1
+    # every pad on that copper written as a copy of U1.1, each with its own net, as KiCad writes a thermal pad's vias
     u1 = d356_line(327, "UNC-(U1-EP)_1", "U1", "1", (25 - 5, 10 + 3), None, 1)
-    r22 = d356_line(317, "UNC-(U1-EP)_2", "U1", "1", (21 - 5, 10 + 3), (0.8, "P"), 0)   # R2.2's pad, renamed U1.1
-    ipc = make_d356(tmp_path / "board.ipc", drop={"U1.1", "R2.2", "R1.1", "via"}, extra=[u1, r22])
+    r22 = d356_line(317, "UNC-(U1-EP)_2", "U1", "1", (21 - 5, 10 + 3), (0.8, "P"), 0)
+    r11 = d356_line(327, "UNC-(U1-EP)_3", "U1", "1", (9 - 5, 10 + 3), None, 1)
+    via = d356_line(317, "UNC-(U1-EP)_4", "U1", "1", (15 - 5, 14 + 3), (0.3, "P"), 0)
+    ipc = make_d356(tmp_path / "board.ipc", drop={"U1.1", "R2.2", "R1.1", "via"}, extra=[u1, r22, r11, via])
     code = main(["netcheck", str(b["gerbers"]), "--ipc356", str(ipc), "--ipc356-offset", "5,-3", "--format", "agent"])
     out = capsys.readouterr().out
     assert code == 0 and "share one piece of copper (one part repeating a pad number" in out and "[SHORT]" not in out

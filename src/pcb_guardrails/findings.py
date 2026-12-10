@@ -97,6 +97,8 @@ RULES: dict[str, Rule] = {
     "NET-TIE": Rule("note", "Nets joined on purpose by a net tie."),
     "IPC-SAME-PAD": Rule("warning", "Pads of one repeated pad number carry different nets in the IPC-D-356 but share "
                                     "copper."),
+    "IPC-UNLISTED": Rule("warning", "The IPC-D-356 does not list every pad and via of the fab files: faults at the pads "
+                                    "it leaves out are not seen. Export the netlist with every pad and via."),
     # dfm and fill
     "EDGE": Rule("error", "Copper lies outside the board outline or crosses its edge.",
                  ("copper placed outside the outline", "the outline file is from another board or version"),
@@ -171,7 +173,7 @@ RULES: dict[str, Rule] = {
 COMMAND_RULES = {
     "layers": (),
     "netcheck": ("OPEN", "SHORT", "NO-COPPER", "PAD-PARTIAL", "BREAKOUT", "VIA-NO-HOLE", "TINY-HOLES", "DRILL", "MASK",
-                 "PASTE", "SHIFT", "PAD-NO-PIN", "NOT-IN-SCHEMATIC", "IPC-SAME-PAD"),
+                 "PASTE", "SHIFT", "PAD-NO-PIN", "NOT-IN-SCHEMATIC", "IPC-SAME-PAD", "IPC-UNLISTED"),
     "dfm": ("EDGE", "DFM-RULE", "NOT-JUDGED"),
     "fill": ("FILL",),
     "wrongnet": ("WRONG-NET",),
@@ -287,6 +289,7 @@ def _layer_files(files) -> dict[str, str]:
 
 
 def netcheck(r, files, a, source: list[str]) -> list[Finding]:
+    from .ipc356 import UNLISTED_ADVICE
     ipc = bool(a.ipc356)
     board = a.ipc356 if ipc else a.pcb          # where the parts are
     at = (lambda pad: None) if ipc else _ref    # IPC-D-356 references are cut to 6 characters: no footprint line
@@ -351,7 +354,7 @@ def netcheck(r, files, a, source: list[str]) -> list[Finding]:
                                  f"{names(t['net_ties'], 4)}", board, ref=None if ipc else str(t["net_ties"][0])))
     for line in source:
         if line.startswith("WARN "):
-            out.append(_f("IPC-SAME-PAD", _plain(line[5:]), board))
+            out.append(_f("IPC-UNLISTED" if line.endswith(UNLISTED_ADVICE) else "IPC-SAME-PAD", _plain(line[5:]), board))
         else:
             out.append(_f("NOTE", _plain(line), board))
     out += [_f("NOTE", _plain(n), board) for n in r.tech_notes + r.shift_notes]

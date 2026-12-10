@@ -42,7 +42,7 @@ import sexpdata
 from shapely.ops import unary_union
 
 from . import __version__
-from .gerber import UnsupportedInput, file_function, parse_drill, parse_gerber
+from .gerber import UnsupportedInput, file_function, is_excellon, parse_drill, parse_gerber
 
 FORMAT = 1
 GRID_MM = 0.0001
@@ -64,7 +64,7 @@ def kind_of(path: Path, head: bytes) -> str:
     if path.suffix.lower() == ".gbrjob":
         return "gbrjob"
     text = head.decode("latin-1")
-    if text.lstrip().startswith("M48") or re.search(r"^M48\s*$", text, re.M):
+    if is_excellon(text):
         return "drill"
     if "%FS" in text or "%MO" in text:
         return "gerber"

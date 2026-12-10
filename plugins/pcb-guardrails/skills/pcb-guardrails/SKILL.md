@@ -17,11 +17,20 @@ re-export to "make it pass" without saying so: the point is to check what the fa
    `kicad-cli sch export netlist --format kicadxml -o <tmp>/board.net.xml <board>.kicad_sch`
 2. Classify the files: `pcb-guardrails layers <gerber-folder>` — confirm every copper layer, the outline and the
    drill file(s) are present, and for an assembled board the solder mask and paste files of each side.
+   Files from other CAD tools may not say what they are (exit 2 naming them). Do not decide from a file name: ask
+   the human, or read it from the CAD tool's own record of the export (Altium's `.EXTREP`, the export settings).
+   Then, when `pcb-guardrails layers --help` lists `--layer`, pass each as `--layer FILE=FUNCTION` (an X2 file
+   function such as `Copper,L2,Inr`, `Profile,NP`, `Plated,1,4,PTH`, `Other,drawing`) to every command below, and
+   tell the human which files you named and where that came from. A drill file with integer coordinates and no
+   number format stops the same way: take the integer and decimal digits from the CAD tool's drill export settings
+   or ask the human, pass `--drill-format FILE=I:D` (when `--help` lists it), and say where it came from. Never try
+   formats until one passes.
 3. Connectivity: `pcb-guardrails netcheck <gerber-folder> --netlist <tmp>/board.net.xml --pcb <board>.kicad_pcb --format agent --json <tmp>/netcheck.json`
    — read the agent report, follow its "next" steps and RULES, and pass its problems to the human as listed.
    For a board from another CAD tool, use its IPC-D-356 netlist instead: `--ipc356 <board>.ipc` (no `--netlist` /
    `--pcb`). Tell the human that this compares with the board's nets, not the schematic's, and quote the offset
-   and the notes the report prints.
+   and the notes the report prints. If it stops because the IPC-D-356 does not list every pad and via, ask the
+   human to export the full IPC-D-356 netlist (every pad and via, not a test point report); never edit the file.
    From 0.4.1 every check command takes `--format agent` (`pcb-guardrails <command> --help` lists it): use it for
    the steps below when the installed version has it, and read those reports the same way.
 4. Planes: `pcb-guardrails fill <gerber-folder> --min <plane layer>=<ratio>` for each layer that should be a

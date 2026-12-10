@@ -3,6 +3,76 @@
 Exit codes are part of the interface (0 pass, 1 fail, 2 not checked); every change to what they mean is listed
 under **Changed**.
 
+## [Unreleased]
+
+### Changed
+
+- Gerber and drill files from CAD tools other than KiCad: what the readers did not take into account now stops the
+  check (exit 2) instead of being skipped. Before, an image command such as `%IPNEG%`, `%OF%` (offset), `%SF%`
+  (scale) or `%MI%` (mirror) was ignored, a file without a unit was read as mm, `%FS%` missing meant 6 decimals,
+  coordinates without an operation code after a D01 were read as moves (dropping the draws), and in drill files
+  `M71` / `M72`, `ICI,ON` and `FMAT,1` were ignored. KiCad writes none of these, so KiCad boards are not affected.
+- A copper layer is no longer dropped without a word. Before, an Altium internal plane (`.GP1`, `.GP2`) or a
+  Horizon EDA inner layer (`.g2l`) was not recognised, and a 4-layer board was checked as 2 layers with exit 0: a
+  short on a plane passed. Now, in a folder whose copper stack is not known to be complete, a Gerber file whose
+  function is not known stops the check (exit 2) and is named; so does a plane whose place in the stack is not stated,
+  and two files that could each be the outline (Altium's `.GKO` keep-out layer was taken as the outline when a `.GM1`
+  was there too). KiCad files carry X2 attributes and are not affected.
+- A drill file whose tools are marked one way (`TA.AperFunction`, `;TYPE=`) and whose file function says the other
+  stops the check.
+- A copper file that states `FilePolarity,Negative`, and an Altium internal plane (`.GPn`) that states no polarity,
+  stop the check. Such a file draws what is removed (Altium's planes: the anti-pads and the pull-back from the edge);
+  read as positive, the plane and anything shorted through it would be missing. Reading negative copper is not
+  implemented.
+- `netcheck --ipc356` stops (exit 2) when the IPC-D-356 file does not list every pad and via: a flash of the copper
+  layers, or a plated hole of the drill files, with no record of the file on it (or within 0.05 mm). Before, a file
+  that listed only some pads (a test point report, or one exported before the board last changed) passed without
+  checking the pads it left out. When faults are found anyway they stand (exit 1), and the gap is reported as the
+  warning `IPC-UNLISTED`. KiCad's files list every pad and via: on the 18 public demo boards with plated holes to align by, none was left out.
+  A plated hole inside a pad that has a record counts as listed (LibrePCB gives a pad with several holes one record).
+- `netcheck --ipc356`: a record 317 whose hole is marked `U` (unplated) is a non-plated hole, as 367 is, not a pad.
+  Before, Altium's mounting holes (`317 ... D0945UA00`, no copper) were NO-COPPER and failed the board.
+- A drill rout (`G00`, `M15`, ..., `M16`) is one hole; before, each segment was a hole of its own, so `dfm` could
+  measure 0 mm between two segments of one slot. KiCad writes one segment per rout, so KiCad boards are not affected.
+- A drill file that selects a tool it does not define, or a rout started with `M15` without a `G00` before it, or
+  one still cutting when the file ends, stops the check; before, the first ended in an internal error and the others
+  were read as drill hits or not at all. A format stated twice in two ways (leading against trailing zeros as well
+  as the digits) stops it too.
+- An Allegro route file (`.rou`) in the folder stops the check (exit 2): its slots are not read, and pads whose holes
+  are routed there would show as NO-COPPER.
+
+### Added
+
+- `--layer FILE=FUNCTION` (`layers`, `netcheck`, `fill`, `dfm`; repeatable, `*` and `?` allowed): what a file is,
+  for files that do not say it, as an X2 `.FileFunction` value (`Copper,L2,Inr`, `Profile,NP`, `Plated,1,4,PTH`,
+  `Other,drawing`, ...). Values outside the specification's list, a name that matches no file, and a value that
+  disagrees with the file's own attribute stop the check.
+- Layers identified from what other CAD tools write in their files: Altium's `G04 Layer_Physical_Order=n` in each
+  copper file (used only when every copper file has it), and Horizon EDA's `.g<n>l` inner layers. `layers` shows how
+  each file was identified and lists the files not read, with the reason.
+- Drill plating from `;TYPE=PLATED` / `;TYPE=NON_PLATED` sections (Altium, EasyEDA), or from `--layer`.
+- IPC-D-356 as other CAD tools write it: `UNITS CUST 1` (0.001 mm; LibrePCB, Allegro, Altium) and `UNITS CUST`
+  with no number (0.0001 inch; Altium); the plated flag P / U on surface pads (Altium); lines that continue a record
+  (Allegro `017`, Altium `099`), which are not read and must repeat the record's net and position; records 379
+  (nets next to each other) and 389 (the board outline), skipped with a note. Checked on 7 public boards from
+  Altium, Allegro, DipTrace and LibrePCB: each file's plated holes land on the copper flashes at these units.
+- Drill files as other CAD tools write them: a coordinate left out keeps its last value (Altium writes only the one
+  that changed); arcs in routs, `G02` / `G03` with the radius `A` (Ucamco XNC 3.13-3.14; LibrePCB); `R` repeat codes;
+  Allegro's `;Holesize` lines (plating per tool; each tool's `Quantity` must be the number of holes read) and its
+  drill files without `M48` (tools in that order, `M00` between them), with the number format from the
+  `nc_param.txt` Allegro writes next to them.
+- `--drill-format FILE=I:D[,LZ|TZ]` (`layers`, `netcheck`, `fill`, `dfm`): the number format of a drill file with
+  integer coordinates that states none (DipTrace), from the CAD tool's drill export settings. It must agree with
+  whatever the file states. A wrong one moves the holes off the pads, which stops or fails the check: on the DipTrace
+  board 3:3, 1:5 and 4:2 align 1 of 9 plated holes with the IPC-D-356 (exit 2), 2:4 all 9.
+
+- Deprecated Gerber forms older CAD tools write, read as the Gerber specification 2026.05 (chapter 8) describes
+  them: image commands that confirm the default (`%IPPOS%`, `%OFA0B0%`, ...; EAGLE 9, Allegro), `%IN%` and `%LN%`
+  (comments), `G70` / `G71`, `G54` / `G55` / `M01`, trailing zero omission, a format with neither leading nor
+  trailing zero omission when every digit is written (Altium 24), modal D01, `G74` when no arc is drawn under it,
+  draws with a rectangular aperture, and macro primitives 2, 7 (thermal) and 22. Excellon: Altium's
+  `;FILE_FORMAT=a:b` digit format and `M71` / `M72` units.
+
 ## [0.4.1] — 2026-12-10
 
 ### Added

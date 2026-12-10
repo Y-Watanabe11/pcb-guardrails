@@ -245,9 +245,10 @@ def write_parts(path: Path, rows, header=("ref", "symbol", "footprint", "dnp")) 
 
 
 # ----------------------------------------------------------------------------- IPC-D-356 for the board above
-def d356_line(op, net, ref, pin, xy, hole=None, access=0, mid=False):
-    """One record in the column layout KiCad 10.0.4 writes (positions in 0.0001 inch, y up)."""
-    u = lambda v: round(v / 0.00254)   # noqa: E731
+def d356_line(op, net, ref, pin, xy, hole=None, access=0, mid=False, unit=0.00254):
+    """One record in the column layout KiCad 10.0.4 writes (positions in 0.0001 inch, y up; ``unit``: mm per unit,
+    0.001 for UNITS CUST 1)."""
+    u = lambda v: round(v / unit)   # noqa: E731
     head = f"{op:03d}{net:<14.14}   {ref:<6.6}{'-' if pin else ' '}{pin:<4.4}{'M' if mid else ' '}"
     h = f"D{u(hole[0]):04d}{hole[1]}" if hole else "      "
     return head + h + f"A{access:02d}X{u(xy[0]):+07d}Y{u(xy[1]):+07d}X0394Y0394R000S0"
@@ -263,7 +264,8 @@ def make_d356(path: Path, offset=(5.0, -3.0), units="CUST 0", extra=(), drop=())
             ("U1.1", (327, "N/C", "U1", "1", at(25, 10), None, 1)),
             ("via", (317, "/B", "VIA", "", at(15, 14), (0.3, "P"), 0))]
     lines = ["C  synthetic test board", "P  CODE 00", f"P  UNITS {units}", "P  arrayDim   N"]
-    lines += [d356_line(*r, mid=(k == "via")) for k, r in rows if k not in drop]
+    unit = 0.001 if units == "CUST 1" else 0.00254
+    lines += [d356_line(*r, mid=(k == "via"), unit=unit) for k, r in rows if k not in drop]
     lines += list(extra) + ["999"]
     path.write_text("\n".join(lines) + "\n")
     return path

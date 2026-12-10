@@ -354,8 +354,12 @@ def render_findings(command: str, code: int, findings: list) -> str:
 
 def render_cannot(command: str, reason: str) -> str:
     rep = _Report(command)
-    out = rep.lines + [_verdict(2), "", "REASON:", f" {name(reason)}", "",
-                       "next: report the reason to the human word for word. If a file is missing or a feature is "
-                       "unsupported, ask how to proceed; do not convert or edit the files to get a result.", "",
-                       "RULES FOR YOU:"] + [f" - {r}" for r in RULES]
+    nxt = ["next: report the reason to the human word for word. If a file is missing or a feature is "
+           "unsupported, ask how to proceed; do not convert or edit the files to get a result."]
+    if "--layer" in reason:
+        nxt.append("--layer states what a file is. Take it from the human or from the CAD tool's own record of the "
+                   "export (its layer / extension report, the export settings), never from the file name alone, and "
+                   "tell the human which files you named and from what.")
+    out = rep.lines + [_verdict(2), "", "REASON:", f" {name(reason)}", ""] + nxt + ["", "RULES FOR YOU:"] + \
+        [f" - {r}" for r in RULES]
     return "\n".join(out) + "\n"

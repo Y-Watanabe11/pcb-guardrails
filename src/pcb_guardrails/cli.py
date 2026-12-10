@@ -44,17 +44,29 @@ def _write_json(path, obj):
 
 
 def cmd_layers(a) -> int:
-    f = discover(a.gerbers)
+    f = discover(a.gerbers, a.layer, strict=False, drill_formats=a.drill_format)
     n = len(f.copper)
+    how = lambda p: f"  [{f.source[p]}]" if p in f.source else ""   # noqa: E731
     print(f"copper layers: {n}")
     for num, side, p in f.copper:
-        print(f"  L{num} {side:<3} {copper_name(num, n):<7} {p.name}")
-    print(f"outline: {f.profile.name if f.profile else '(none)'}")
+        print(f"  L{num} {side:<3} {copper_name(num, n):<7} {p.name}{how(p)}")
+    print(f"outline: {f.profile.name + how(f.profile) if f.profile else '(none)'}")
     print(f"legend:  {', '.join(f'{k}={v.name}' for k, v in f.legend.items()) or '(none)'}")
-    print(f"drills:  {', '.join(p.name for p in f.drills) or '(none)'}")
+    print(f"drills:  {', '.join(p.name + how(p) for p in f.drills) or '(none)'}")
     for kind in ("Mask", "Paste"):
         found = [f"{l}={', '.join(p.name for p in f.tech[l])}" for l in (f"F.{kind}", f"B.{kind}") if l in f.tech]
         print(f"{kind.lower() + ':':<8} {', '.join(found) or '(none)'}")
+    if f.unread:
+        print("not read:")
+        for p, why in f.unread:
+            print(f"  {p.name}  ({why})")
+    if f.unknown:
+        print("function not known (could be copper): " + ", ".join(p.name for p in f.unknown))
+    if f.problems:
+        for why in f.problems:
+            print(f"CANNOT CHECK: {why}")
+        a.findings = [F.cannot(why, a.gerbers) for why in f.problems]
+        return CANNOT
     if not f.copper or not f.drills:
         print("CANNOT CHECK: copper layers or drill file missing")
         a.findings = [F.cannot("copper layers or drill file missing", a.gerbers)]
@@ -63,7 +75,7 @@ def cmd_layers(a) -> int:
 
 
 def cmd_netcheck(a) -> int:
-    files = discover(a.gerbers)
+    files = discover(a.gerbers, a.layer, drill_formats=a.drill_format)
     if not files.copper:
         raise UnsupportedInput("no copper layers found")
     if not files.drills and not a.allow_no_drill:
@@ -72,7 +84,7 @@ def cmd_netcheck(a) -> int:
     if a.ipc356:
         if a.netlist:
             raise UnsupportedInput("give either --ipc356 or --netlist, not both")
-        pads, vias, netlist, source, origin = _from_ipc356(a, files)
+        pads, vias, netlist, source, origin, listed = _from_ipc356(a, files)
         holes, tech = None, None
         source.append("drill files not compared with the board's holes (DRILL needs --netlist and --pcb)")
         source.append("mask and paste files not compared with the board's pads (MASK and PASTE need --netlist and --pcb)")
@@ -89,12 +101,22 @@ def cmd_netcheck(a) -> int:
             tech = load_tech(a.pcb)
             netlist = load_netlist(a.netlist)
             ties = load_net_ties(a.pcb)
+        listed = None
     r = run_netcheck(files, pads, netlist, clearance_report=a.clearance_report, net_ties=ties, vias=vias, holes=holes,
-                     tech=tech)
+                     tech=tech, listed=listed)
     if a.ipc356:
-        from .ipc356 import same_pad_shorts
+        from .ipc356 import same_pad_shorts, unlisted_message
         r.shorts, warn = same_pad_shorts(r.shorts, origin)
         source += [f"WARN {w}" for w in warn]
+        gap = unlisted_message(r.unlisted)
+        if gap and r.ok:
+            raise UnsupportedInput(gap)
+        if gap:   # the faults found are real; that none other hides at the unlisted pads is not shown
+            source.append(f"WARN {gap}")
+        else:
+            source.append(f"every pad and via flash of the copper layers ({r.unlisted['flashes']}) and every plated "
+                          f"hole ({r.unlisted['plated_holes']}) has a record of the IPC-D-356 on it (pads drawn as "
+                          "regions are not counted)")
     if a.collect:
         a.findings = F.netcheck(r, files, a, source)
     if a.format == "agent":
@@ -117,8 +139,8 @@ def cmd_netcheck(a) -> int:
 
 def _from_ipc356(a, files):
     """Pads, vias and nets from an IPC-D-356 file, placed in the Gerber frame."""
-    from .gerber import parse_drill
-    from .ipc356 import align, read_ipc356, to_netcheck
+    from .gerber import drill_holes
+    from .ipc356 import align, listed_points, read_ipc356, to_netcheck
     d = read_ipc356(a.ipc356)
     if a.ipc356_offset:
         try:
@@ -129,14 +151,14 @@ def _from_ipc356(a, files):
     else:
         # the centre of each hole: a slot's xy is where the router starts, not its middle
         hits = [h.xy if h.geom.is_empty else (h.geom.centroid.x, h.geom.centroid.y)
-                for p in files.drills for h in parse_drill(p) if h.plated]
+                for h in drill_holes(files) if h.plated]
         offset, n, total = align(d, hits)
         how = f"found from the drill files: {n} of {total} plated holes of the IPC-D-356 on a drill hit"
     pads, vias, netlist, notes, origin = to_netcheck(d, offset, len(files.copper))
     source = [f"nets from IPC-D-356 {name(d.path.name)}: the board's nets as exported, not the schematic's, so a board "
               "that drifted from its schematic is not caught",
               f"IPC-D-356 positions shifted by ({offset[0]:.3f}, {offset[1]:.3f}) mm, {how}"] + notes
-    return pads, vias, netlist, source, origin
+    return pads, vias, netlist, source, origin, listed_points(d, offset, len(files.copper))
 
 
 def _print_netcheck_text(r, files, nets_label="schematic nets") -> None:
@@ -220,7 +242,7 @@ def tech_words(e: dict) -> str:
 
 
 def cmd_dfm(a) -> int:
-    files = discover(a.gerbers)
+    files = discover(a.gerbers, a.layer, drill_formats=a.drill_format)
     if not files.copper:
         raise UnsupportedInput("no copper layers found")
     rules = json.loads(Path(a.rules).read_text(encoding="utf-8")) if a.rules else None
@@ -289,7 +311,7 @@ def cmd_dfm(a) -> int:
 
 
 def cmd_fill(a) -> int:
-    files = discover(a.gerbers)
+    files = discover(a.gerbers, a.layer, drill_formats=a.drill_format)
     mins = {}
     for spec in a.min or []:
         k, v = spec.split("=")
@@ -486,6 +508,17 @@ def _utf8_output() -> None:
                 pass
 
 
+def _layer_arg(p) -> None:
+    p.add_argument("--layer", action="append", metavar="FILE=FUNCTION",
+                   help="what a file is, when the file does not say it (no X2 attributes): an X2 .FileFunction value, "
+                        "e.g. board.GP1=Copper,L2,Inr  board.TXT=Plated,1,4,PTH  notes.gbr=Other,drawing. Repeatable; "
+                        "FILE may use * and ?")
+    p.add_argument("--drill-format", action="append", metavar="FILE=I:D[,LZ|TZ]",
+                   help="the number format of an Excellon drill file whose integer coordinates have none stated "
+                        "(DipTrace, some Allegro files): integer and decimal digits as the CAD tool's drill export "
+                        "settings give them, e.g. board.drl=2:4. Take it from those settings, never by trying values")
+
+
 def _outputs(p) -> None:
     p.add_argument("--format", choices=["text", "agent", "github"], default="text",
                    help="agent: a report for an AI agent to read (verdict, evidence, likely causes, next step); "
@@ -519,6 +552,7 @@ def main(argv=None) -> int:
 
     p = sub.add_parser("layers", help="show how the files in a Gerber folder were classified")
     p.add_argument("gerbers")
+    _layer_arg(p)
     _outputs(p)
     p.set_defaults(fn=cmd_layers)
 
@@ -534,6 +568,7 @@ def main(argv=None) -> int:
     p.add_argument("--net-csv", help="write one row per net")
     p.add_argument("--clearance-report", type=float, default=0.2, help="report copper gaps below this (mm), default 0.2")
     p.add_argument("--allow-no-drill", action="store_true")
+    _layer_arg(p)
     _outputs(p)
     p.set_defaults(fn=cmd_netcheck)
 
@@ -543,6 +578,7 @@ def main(argv=None) -> int:
     p.add_argument("--rules", help="JSON with your fab's minimums (see examples/rules.example.json)")
     p.add_argument("--gap-window", type=float, default=0.5, help="search copper gaps up to this many mm (default 0.5); None = none that small")
     p.add_argument("--json")
+    _layer_arg(p)
     _outputs(p)
     p.set_defaults(fn=cmd_dfm)
 
@@ -550,6 +586,7 @@ def main(argv=None) -> int:
     p.add_argument("gerbers")
     p.add_argument("--min", action="append", metavar="LAYER=RATIO", help="e.g. In1.Cu=0.8 (repeatable)")
     p.add_argument("--json")
+    _layer_arg(p)
     _outputs(p)
     p.set_defaults(fn=cmd_fill)
 

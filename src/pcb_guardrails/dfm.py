@@ -16,7 +16,7 @@ from shapely.strtree import STRtree
 
 from .netcheck import build_copper
 
-from .gerber import FabFiles, UnsupportedInput, parse_drill, parse_gerber
+from .gerber import FabFiles, UnsupportedInput, drill_holes, parse_gerber
 from .kicad import Pad, Via, copper_name
 
 
@@ -146,7 +146,7 @@ def run_dfm(files: FabFiles, pads: list[Pad] | None = None, vias: list[Via] | No
     """Copper gaps are searched up to ``gap_window`` mm; ``None`` means no gap that small exists."""
     out: dict = {"layers": {}, "holes": {}, "vias": {}, "pads": {}, "silk": {}}
     board = None
-    holes = [h for p in files.drills for h in parse_drill(p)]
+    holes = drill_holes(files)
     cast = []
     if files.profile:
         board = board_outline(files.profile)
