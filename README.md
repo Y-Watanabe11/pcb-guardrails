@@ -77,7 +77,7 @@ pip install pcb-guardrails
 Or a tagged release from GitHub:
 
 ```bash
-pip install "git+https://github.com/Y-Watanabe11/pcb-guardrails@v0.4.1"
+pip install "git+https://github.com/Y-Watanabe11/pcb-guardrails@v0.5.0"
 ```
 
 From a clone, for development:
@@ -277,10 +277,10 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       # the fab files and the netlist must exist here: committed, or exported in an earlier step with kicad-cli
-      - uses: Y-Watanabe11/pcb-guardrails@v0.4.1
+      - uses: Y-Watanabe11/pcb-guardrails@v0.5.0
         with:
           args: netcheck fab/gerbers --netlist board.net.xml --pcb board.kicad_pcb
-      - uses: Y-Watanabe11/pcb-guardrails@v0.4.1
+      - uses: Y-Watanabe11/pcb-guardrails@v0.5.0
         if: always()   # run this check even when the one before failed
         with:
           args: fill fab/gerbers --min In1.Cu=0.8
@@ -301,7 +301,7 @@ nothing does not look like a clean board.
       security-events: write   # for upload-sarif; GitHub's example adds actions: read for private repositories
     steps:
       - uses: actions/checkout@v5
-      - uses: Y-Watanabe11/pcb-guardrails@v0.4.1
+      - uses: Y-Watanabe11/pcb-guardrails@v0.5.0
         with:
           args: netcheck fab/gerbers --netlist board.net.xml --pcb board.kicad_pcb
           sarif: netcheck.sarif
@@ -463,15 +463,16 @@ the synthetic test board is part of CI.
 - v0.3 (done): every file of the fab and assembly package against the design: solder mask and paste files against
   the board's pads (MASK and PASTE, 0.3.0); the BOM and position file against the schematic and board, with
   per-part rotation offsets (`assembly`, 0.3.1); each layer's position against the board's pads (SHIFT, 0.3.2).
-- v0.4 (in progress): speed on large boards (0.4.0: one `netcheck` of the 10- and 12-layer public boards takes 22
-  and 33 s instead of 330 and 534 s, with identical results; `dfm` still about a minute there); running in CI
-  (0.4.1: a GitHub Action, findings as GitHub annotations and SARIF, `--format agent` for every command); Gerber,
-  drill and IPC-D-356 files from other CAD tools (unreleased: deprecated Gerber forms read per the specification,
-  each file identified from what it states or `--layer`, tried on 15 packages from 9 tools, see
-  [`docs/other-cad.md`](https://github.com/Y-Watanabe11/pcb-guardrails/blob/main/docs/other-cad.md); IPC-D-356 as
-  Altium, Allegro, DipTrace and LibrePCB write it, and a check that the file lists every pad and via; the drill
+- v0.4 (done): speed on large boards (0.4.0: one `netcheck` of the 10- and 12-layer public boards takes 22 and 33 s
+  instead of 330 and 534 s, with identical results; `dfm` still about a minute there); running in CI (0.4.1: a
+  GitHub Action, findings as GitHub annotations and SARIF, `--format agent` for every command).
+- v0.5 (in progress): Gerber, drill and IPC-D-356 files from other CAD tools (0.5.0: deprecated Gerber forms read
+  per the specification, each file identified from what it states or `--layer`, tried on 15 packages from 9 tools,
+  see [`docs/other-cad.md`](https://github.com/Y-Watanabe11/pcb-guardrails/blob/main/docs/other-cad.md); IPC-D-356
+  as Altium, Allegro, DipTrace and LibrePCB write it, and a check that the file lists every pad and via; the drill
   files those packages write: Altium's left-out coordinates, LibrePCB's arc routs, Allegro's files without `M48`
-  and its `nc_param.txt`, and `--drill-format` for files that state no number format).
+  and its `nc_param.txt`, and `--drill-format` for files that state no number format). Not read yet, and so a stop
+  (exit 2): negative copper planes (Altium's `.GPn`) and Allegro's route files (`.rou`).
 - Later, not planned yet: 1:1 footprint print templates, headless LTspice batch runs.
 
 Related: [FabGate](https://pypi.org/project/fabgate/) wraps KiCad's DRC and schematic parity in a scored gate and

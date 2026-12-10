@@ -1,7 +1,7 @@
 # Fab files from CAD tools other than KiCad
 
-Date: 2026-12-11. Code: the unreleased changes after 0.4.1 (see `CHANGELOG.md`). Nothing from these designs is
-stored in this repository; the runs used copies in a scratch folder.
+Date: 2026-12-11. Code: 0.5.0 (see `CHANGELOG.md`). Nothing from these designs is stored in this repository; the
+runs used copies in a scratch folder.
 
 ## What was run
 

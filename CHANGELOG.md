@@ -3,7 +3,7 @@
 Exit codes are part of the interface (0 pass, 1 fail, 2 not checked); every change to what they mean is listed
 under **Changed**.
 
-## [Unreleased]
+## [0.5.0] — 2026-12-11
 
 ### Changed
 
@@ -40,6 +40,12 @@ under **Changed**.
   as the digits) stops it too.
 - An Allegro route file (`.rou`) in the folder stops the check (exit 2): its slots are not read, and pads whose holes
   are routed there would show as NO-COPPER.
+- KiCad boards: on the 95 public-board runs of the 0.4.0 comparison, exit code, printed output and JSON report are
+  identical to 0.4.1, apart from what `netcheck --ipc356` now adds: one line saying how many flashes and plated holes
+  have a record on them, and the report's `unlisted` entry. On all 18 boards with holes to align by, none is
+  unlisted.
+- The skill: a drill file with no number format is passed `--drill-format` from the CAD tool's export settings or
+  the human, never from trying values, when the installed version has it; it still asks for 0.3.2 or later.
 
 ### Added
 
@@ -65,7 +71,6 @@ under **Changed**.
   integer coordinates that states none (DipTrace), from the CAD tool's drill export settings. It must agree with
   whatever the file states. A wrong one moves the holes off the pads, which stops or fails the check: on the DipTrace
   board 3:3, 1:5 and 4:2 align 1 of 9 plated holes with the IPC-D-356 (exit 2), 2:4 all 9.
-
 - Deprecated Gerber forms older CAD tools write, read as the Gerber specification 2026.05 (chapter 8) describes
   them: image commands that confirm the default (`%IPPOS%`, `%OFA0B0%`, ...; EAGLE 9, Allegro), `%IN%` and `%LN%`
   (comments), `G70` / `G71`, `G54` / `G55` / `M01`, trailing zero omission, a format with neither leading nor
