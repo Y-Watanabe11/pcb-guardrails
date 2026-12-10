@@ -253,15 +253,15 @@ between two such nets would be invisible in this mode.
 
 ## Speed (2026-12-10)
 
-The next release makes `netcheck` and `dfm` faster on large boards without changing what they report. The 19 boards
+0.4.0 makes `netcheck` and `dfm` faster on large boards without changing what they report. The 19 boards
 that load were exported again (as in *Method*, KiCad 10.0.4, plus IPC-D-356), with the 20 export-option variants of
-CM5_MINIMA_3, StickHub, video and jetson-agx-thor-baseboard (step 3). 0.3.2 and the new code ran `netcheck`,
+CM5_MINIMA_3, StickHub, video and jetson-agx-thor-baseboard (step 3). 0.3.2 and 0.4.0 ran `netcheck`,
 `netcheck --ipc356`, `fill` and `dfm --pcb` on them: 95 runs each. Exit code, printed output and JSON report are
 identical in every run.
 
 Times with three runs at a time on an 8 GB Mac (Python 3.12.9, shapely 2.1.2, GEOS 3.13.1):
 
-| Board | Command | 0.3.2 | Now |
+| Board | Command | 0.3.2 | 0.4.0 |
 |---|---|---|---|
 | jetson-agx-thor-baseboard (10 layers, 85 MB `.kicad_pcb`) | `netcheck` | 330 s | 22 s |
 | | `netcheck --ipc356` | 290 s | 16 s |

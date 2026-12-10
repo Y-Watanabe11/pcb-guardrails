@@ -119,8 +119,9 @@ Left out:
   existing findings are listed in [public-boards.md](public-boards.md).
 - No schematic: microwave.
 - Does not load in KiCad 10.0.4: constraints.
-- Run time: jetson-agx-thor-baseboard and vme-wren (10 and 12 layers). One `netcheck` takes 1.5 to 8 minutes there,
-  and each board would have 90 or more mutants.
+- Run time: jetson-agx-thor-baseboard and vme-wren (10 and 12 layers). One `netcheck` took 1.5 to 8 minutes there
+  up to 0.3.2, and each board would have 90 or more mutants. With 0.4.0 it takes about 20 and 35 s; they are not
+  added yet.
 
 ### What the numbers say
 

@@ -77,7 +77,7 @@ pip install pcb-guardrails
 Or a tagged release from GitHub:
 
 ```bash
-pip install "git+https://github.com/Y-Watanabe11/pcb-guardrails@v0.3.2"
+pip install "git+https://github.com/Y-Watanabe11/pcb-guardrails@v0.4.0"
 ```
 
 From a clone, for development:
@@ -304,6 +304,7 @@ The 20 demo projects shipped in KiCad's source tree (`demos/`, from a 4-layer mi
 board) were exported with KiCad 10.0.4 on copies and checked, then exported again in every Gerber / drill option
 KiCad offers. See [`docs/public-boards.md`](https://github.com/Y-Watanabe11/pcb-guardrails/blob/main/docs/public-boards.md) for the method and every finding; in short, each
 remaining FAIL is either confirmed by KiCad's own DRC / schematic parity or is a real difference in the fab files.
+On the largest two (10 and 12 layers), one `netcheck` takes 22 and 33 s with 0.4.0 (330 and 534 s with 0.3.2).
 
 ## Fault-injection benchmark
 
@@ -336,10 +337,10 @@ the synthetic test board is part of CI.
 - v0.3 (done): every file of the fab and assembly package against the design: solder mask and paste files against
   the board's pads (MASK and PASTE, 0.3.0); the BOM and position file against the schematic and board, with
   per-part rotation offsets (`assembly`, 0.3.1); each layer's position against the board's pads (SHIFT, 0.3.2).
-- v0.4 (next): speed on large boards (done, not yet released: one `netcheck` of the 10- and 12-layer public boards
-  takes 22 and 33 s instead of 330 and 534 s, with identical results; `dfm` still about a minute there); running in
-  CI (a GitHub Action, findings as SARIF or GitHub annotations, `--format agent` for every command); Gerber, drill
-  and IPC-D-356 files from other CAD tools (only KiCad's have been tried).
+- v0.4 (in progress): speed on large boards (0.4.0: one `netcheck` of the 10- and 12-layer public boards takes 22
+  and 33 s instead of 330 and 534 s, with identical results; `dfm` still about a minute there); running in CI (a
+  GitHub Action, findings as SARIF or GitHub annotations, `--format agent` for every command); Gerber, drill and
+  IPC-D-356 files from other CAD tools (only KiCad's have been tried).
 - Later, not planned yet: 1:1 footprint print templates, headless LTspice batch runs.
 
 Related: [FabGate](https://pypi.org/project/fabgate/) wraps KiCad's DRC and schematic parity in a scored gate and
@@ -367,6 +368,8 @@ checks that a fab package has its files; pcb-guardrails checks what is in those 
 - ほかに、ベタの抜け（`fill`）、ファブの規則値との比較と基板外の銅（`dfm`）、凍結したファイルの書き換え（`freeze`）、
   別ネットのパッドに触れる配線（`wrongnet`）、ライブラリの実在とピン番号（`libcheck`）、DNP の食い違い（`dnp`）。
 - `netcheck --format agent` は AI エージェントが読んで動けるように、判定・証拠・原因の候補・次の手順を順に出力します。
+- 大きな基板でも待たずに使えます: 10 層・12 層の公開基板で `netcheck` は 0.4.0 で 22 秒・33 秒（0.3.2 では 330 秒・
+  534 秒。結果は同一）。
 - 故障を注入するベンチマーク（`benchmarks/faults.py`）: KiCad の公開デモ基板 12 枚・717 件で、穴の欠落・隣接パッドの
   短絡・ドリルファイルの中の故障（単位違い、穴径違い、めっきの入れ替え、長穴の向き、余分な穴、ずれ）・0.5 mm の層の
   ずれはすべて検出。見逃す場合も数字で公開しています（`docs/benchmark.md`）。ベンチマークで見つかった死角
