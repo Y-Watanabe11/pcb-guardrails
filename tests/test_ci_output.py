@@ -95,12 +95,14 @@ def test_text_and_exit_code_do_not_change(boards, capsys, name):
 
 
 def test_annotations_are_escaped():
-    evil = F.Finding("SHORT", "error", "50% of «A\n::error::fake», «B,C: D»", "dir, x/b:c.kicad_pcb", 7)
+    evil = F.Finding("SHORT", "error", "50% of «A\n::error::fake», «B,C: D»", "dir, x/b.kicad_pcb", 7)
     out = F.github("netcheck", 1, [evil])
     lines = out.splitlines()
     assert len(lines) == 2   # the verdict and the finding: a newline in a name starts no command of its own
-    assert lines[1] == ("::error file=dir%2C x/b%3Ac.kicad_pcb,line=7,title=pcb-guardrails netcheck%3A SHORT::"
+    assert lines[1] == ("::error file=dir%2C x/b.kicad_pcb,line=7,title=pcb-guardrails netcheck%3A SHORT::"
                         "50%25 of «A%0A::error::fake», «B,C: D»")
+    # a colon in a property (a Windows drive, a title) as well; Windows allows none in a file name
+    assert F._escape_property("C:/a,b%\r\n") == "C%3A/a%2Cb%25%0D%0A"
 
 
 def test_names_from_the_board_stay_inside_one_annotation(tmp_path):
@@ -242,7 +244,9 @@ def test_action_runs_the_command_with_annotations_and_sarif(boards, tmp_path, ca
     from pcb_guardrails.action import run as action
     b = boards["short"]
     out = tmp_path / "github_output"
-    env = {"PCB_GUARDRAILS_ARGS": f"pcb-guardrails netcheck '{b['gerbers']}' --netlist {b['netlist']} --pcb {b['pcb']}",
+    paths = {k: v.as_posix() for k, v in b.items()}   # args are split like a shell line: paths with /
+    env = {"PCB_GUARDRAILS_ARGS": f"pcb-guardrails netcheck '{paths['gerbers']}' --netlist {paths['netlist']} "
+                                  f"--pcb {paths['pcb']}",
            "PCB_GUARDRAILS_SARIF": "a.sarif", "GITHUB_OUTPUT": str(out)}
     assert action(env) == 1
     assert out.read_text() == "exit-code=1\n"
