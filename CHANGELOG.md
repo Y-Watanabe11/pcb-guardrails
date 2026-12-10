@@ -3,6 +3,33 @@
 Exit codes are part of the interface (0 pass, 1 fail, 2 not checked); every change to what they mean is listed
 under **Changed**.
 
+## [Unreleased]
+
+### Added
+
+- A GitHub Action (`action.yml` at the repository root): installs pcb-guardrails from the action's own version and
+  runs one command (`args`), with annotations, a job summary and, with `sarif`, a SARIF file; output `exit-code`.
+  `args` is split like a shell command line without running a shell. The step fails on exit 1 and 2. CI runs the
+  action on the demo boards: the good board passes, the board with a short fails the step with its SHORT in the
+  SARIF.
+- `--format github` on every check command: the text output, then GitHub Actions annotations (the verdict with its
+  counts first, then up to 50 findings, errors first, each at its file and line), and a table appended to
+  `$GITHUB_STEP_SUMMARY` when it is set. Messages and file names are escaped as GitHub's toolkit escapes them, and
+  names from the design files are fenced, so a net name cannot start an annotation of its own.
+- `--sarif FILE` on every check command: SARIF 2.1.0 for GitHub code scanning, with every rule of the command
+  (description, likely causes, next step). Errors and warnings are results; a finding about a part is located at
+  its footprint's line in the `.kicad_pcb` (or the row of `parts.csv`, the BOM or the position file), others at the
+  fab file they are about. Notes are tool notifications, not alerts. Exit 2 is an error result (NOT-CHECKED) and
+  `executionSuccessful: false`, so a run that checked nothing does not look like a clean board.
+- `--format agent` on every check command (`layers`, `dfm`, `fill`, `wrongnet`, `libcheck`, `dnp`, `assembly`,
+  `freeze check`), as netcheck has had since 0.2.0: verdict first, what was and was not checked, each problem with
+  its rule's likely causes and next step. `dfm` and `fill` without limits say MEASURED ONLY, not a pass.
+
+### Changed
+
+- Exit codes and the text output are unchanged: on the 95 public-board runs of the 0.4.0 comparison (`netcheck`,
+  `netcheck --ipc356`, `fill`, `dfm`), exit code, printed output and JSON report are identical to 0.4.0.
+
 ## [0.4.0] — 2026-12-10
 
 ### Changed

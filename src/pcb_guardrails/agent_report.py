@@ -67,8 +67,8 @@ class _Report:
         block.append(f"   next: {nxt}")
         self.problems.append(block)
 
-    def render(self, code: int, checked: list[str], not_checked: list[str]) -> str:
-        out = self.lines + [_verdict(code), "", "WHAT WAS CHECKED:"] + [f" - {c}" for c in checked]
+    def render(self, code: int, checked: list[str], not_checked: list[str], verdict: str | None = None) -> str:
+        out = self.lines + [verdict or _verdict(code), "", "WHAT WAS CHECKED:"] + [f" - {c}" for c in checked]
         if self.problems:
             out += ["", f"PROBLEMS ({len(self.problems)}):"]
             for i, block in enumerate(self.problems[:MAX_ITEMS], 1):
@@ -286,6 +286,70 @@ def render_netcheck(r, files, source: list[str] | None = None) -> str:
         not_checked.insert(0, "whether the mask and paste files match the board's pads (MASK and PASTE need --netlist "
                               "and --pcb)")
     return rep.render(0 if r.ok else 1, checked, not_checked)
+
+
+# ----------------------------------------------------------------------------- every other command
+SCOPE = {
+    "layers": ("layers (how the files in a Gerber folder were classified)",
+               ["which files of the folder are copper layers, outline, legend, drill, mask and paste, from their "
+                "names and attributes"],
+               ["anything inside the files: connectivity (pcb-guardrails netcheck), copper coverage (fill), the fab's "
+                "limits (dfm)"]),
+    "dfm": ("dfm (the fab files measured against the fab's limits)",
+            ["copper outside the board outline or across its edge (EDGE), which no fab allows",
+             "trace widths, gaps, holes, annular rings and silkscreen line widths were measured, and compared with the "
+             "rules file when one was given (DFM-RULE)"],
+            ["connectivity against the schematic (pcb-guardrails netcheck)",
+             "whether the rules file holds your fab's current limits for this layer count and service: it comes from "
+             "the human, not from this tool"]),
+    "fill": ("fill (copper coverage of each layer)",
+             ["the share of the board area each copper layer covers, against --min when given (FILL)"],
+             ["connectivity (pcb-guardrails netcheck)", "where on a layer copper is missing"]),
+    "wrongnet": ("wrongnet (tracks and vias against pads, in the .kicad_pcb)",
+                 ["every track and via against the pads its copper touches: a pad of another net (WRONG-NET)"],
+                 ["copper zones", "the fab files (pcb-guardrails netcheck)"]),
+    "libcheck": ("libcheck (symbols and footprints against the libraries on disk)",
+                 ["each symbol and footprint exists in the libraries of the project's tables, and its pin numbers "
+                  "match the footprint's pad numbers; with --parts and --sch, the two agree (LIBCHECK)"],
+                 ["whether the part, footprint or pinout is right for the datasheet: read the datasheet"]),
+    "dnp": ("dnp (DNP between the parts list, schematic and board)",
+            ["every part is DNP in all the sources given or in none, and parts given with --exclusive are not fitted "
+             "together (DNP)"],
+            ["the BOM and position file (pcb-guardrails assembly)"]),
+    "assembly": ("assembly (BOM and position file against the schematic and the board)",
+                 ["the position file against the board: every fitted part once, its position, angle, side, unit and "
+                  "origin (CPL-*)",
+                  "the BOM against the schematic and the board: references, DNP, quantity, value and footprint (BOM-*)"],
+                 ["the assembler's own rotation conventions beyond --rotation-offsets",
+                  "connectivity (pcb-guardrails netcheck)"]),
+    "freeze check": ("freeze check (frozen files against their record)",
+                     ["each file of the freeze record against its recorded bytes and content fingerprint (FREEZE-*)"],
+                     ["files that are not in the record"]),
+}
+_NOT_DONE = {"NOTE", "MEASURED-ONLY"}
+
+
+def render_findings(command: str, code: int, findings: list) -> str:
+    """The agent report of a command from its findings: errors are PROBLEMS with the rule's likely causes and next
+    step, warnings and notes are WARNINGS, and what the command did not compare goes to NOT CHECKED."""
+    from .findings import locate, rel_path, rule, verdict
+    title, checked, not_checked = SCOPE[command]
+    rep = _Report(title)
+    for f in findings:
+        if f.level == "error":
+            r = rule(f.rule)
+            file, line = locate(f)
+            ev = [f"in {name(rel_path(file))}" + (f" line {line}" if line > 1 else "")] if file else []
+            rep.problem(f.rule, f.message, ev, list(r.causes), r.next)
+        elif f.rule not in _NOT_DONE:
+            rep.warnings.append(f"[{f.rule}] {f.message}")
+    not_done = [f.message for f in findings if f.level != "error" and f.rule in _NOT_DONE]
+    word = verdict(code, findings)
+    head = None
+    if word.startswith("MEASURED ONLY"):
+        head = ("VERDICT: MEASURED ONLY (exit 0) — nothing was judged against limits (--json writes the numbers). "
+                "This is not a pass.")
+    return rep.render(code, checked, not_done + not_checked, head)
 
 
 def render_cannot(command: str, reason: str) -> str:

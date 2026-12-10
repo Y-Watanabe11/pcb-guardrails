@@ -1,0 +1,51 @@
+name: pcb-guardrails
+description: Check PCB fab files (Gerber, drill, BOM, position) against the schematic and board; annotations and SARIF.
+author: Y-Watanabe11
+branding:
+  icon: cpu
+  color: green
+
+# Runs one pcb-guardrails command (https://github.com/Y-Watanabe11/pcb-guardrails) from this action's own version:
+# the package is installed from the action's folder, not from PyPI. The step fails on exit 1 (FAIL) and 2 (NOT
+# CHECKED); a NOT CHECKED run is not a pass. Use the action once per command.
+
+inputs:
+  args:
+    description: >-
+      The command line without the program name, e.g.
+      "netcheck fab --netlist board.net.xml --pcb board.kicad_pcb". Paths are relative to the working directory and
+      written with "/". The action adds --format github (annotations and a job summary).
+    required: true
+  sarif:
+    description: >-
+      Also write the findings to this SARIF file, for github/codeql-action/upload-sarif (give each upload its own
+      category).
+    required: false
+    default: ""
+  python-version:
+    description: Python version for actions/setup-python (3.10 or later).
+    required: false
+    default: "3.12"
+
+outputs:
+  exit-code:
+    description: 0 pass, 1 fail, 2 not checked.
+    value: ${{ steps.check.outputs.exit-code }}
+
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-python@v7
+      with:
+        python-version: ${{ inputs.python-version }}
+    - name: Install pcb-guardrails (this action's version)
+      shell: bash
+      # -I: nothing from the checked-out repository (a pip.py, a pcb_guardrails folder) is imported
+      run: python -I -m pip install --disable-pip-version-check --quiet "$GITHUB_ACTION_PATH"
+    - name: Check
+      id: check
+      shell: bash
+      env:
+        PCB_GUARDRAILS_ARGS: ${{ inputs.args }}
+        PCB_GUARDRAILS_SARIF: ${{ inputs.sarif }}
+      run: python -I -m pcb_guardrails.action

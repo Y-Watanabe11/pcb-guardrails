@@ -19,3 +19,36 @@ jobs:
           python-version: ${{ matrix.python-version }}
       - run: pip install -e ".[dev]"
       - run: pytest -q
+
+  # The GitHub Action (action.yml) on the synthetic demo boards: a good board passes, a board with a short fails the
+  # step and has its SHORT in the SARIF. The second run's error annotations are expected.
+  action:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - name: Demo boards
+        run: pip install . && python examples/demo.py demo
+      - name: A good board passes
+        uses: ./
+        with:
+          args: netcheck demo/good/gerbers --netlist demo/good/board.net.xml --pcb demo/good/board.kicad_pcb
+          sarif: good.sarif
+      - name: A board with a short fails (expected)
+        id: short
+        continue-on-error: true
+        uses: ./
+        with:
+          args: netcheck demo/short/gerbers --netlist demo/short/board.net.xml --pcb demo/short/board.kicad_pcb
+          sarif: short.sarif
+      - name: The short failed the step and is in the SARIF
+        env:
+          OUTCOME: ${{ steps.short.outcome }}
+          CODE: ${{ steps.short.outputs.exit-code }}
+        run: |
+          test "$OUTCOME" = failure
+          test "$CODE" = 1
+          python -c "import json, sys; sys.exit(json.load(open('good.sarif'))['runs'][0]['results'] != [])"
+          python -c "import json, sys; r = json.load(open('short.sarif'))['runs'][0]['results']; sys.exit([x['ruleId'] for x in r] != ['SHORT'])"

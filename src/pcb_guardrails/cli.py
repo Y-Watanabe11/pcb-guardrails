@@ -11,11 +11,15 @@ from __future__ import annotations
 
 import argparse
 import csv
+import io
 import json
+import os
 import sys
+from contextlib import nullcontext, redirect_stdout
 from pathlib import Path
 
 from . import __version__
+from . import findings as F
 from .assembly import run_assembly
 from .dfm import SPACING_KEYS, active_rules, apply_rules, edge_problems, run_dfm, unjudgeable
 from .dnp import run_dnp
@@ -27,7 +31,7 @@ from .kicad import (copper_name, load_board, load_footprints, load_net_ties, loa
 from .libcheck import Item, Libraries, Vars, load_tables, run_libcheck
 from .maskpaste import load_tech
 from .parts import load_parts, natural_key
-from .agent_report import name, render_cannot, render_netcheck
+from .agent_report import name, render_cannot, render_findings, render_netcheck
 from .netcheck import run_netcheck
 from .wrongnet import run_wrongnet
 
@@ -53,6 +57,7 @@ def cmd_layers(a) -> int:
         print(f"{kind.lower() + ':':<8} {', '.join(found) or '(none)'}")
     if not f.copper or not f.drills:
         print("CANNOT CHECK: copper layers or drill file missing")
+        a.findings = [F.cannot("copper layers or drill file missing", a.gerbers)]
         return CANNOT
     return PASS
 
@@ -90,6 +95,8 @@ def cmd_netcheck(a) -> int:
         from .ipc356 import same_pad_shorts
         r.shorts, warn = same_pad_shorts(r.shorts, origin)
         source += [f"WARN {w}" for w in warn]
+    if a.collect:
+        a.findings = F.netcheck(r, files, a, source)
     if a.format == "agent":
         print(render_netcheck(r, files, source), end="")
     else:
@@ -263,6 +270,8 @@ def cmd_dfm(a) -> int:
     m["violations"], m["not_judged"], m["judged"] = violations, not_judged, rules is not None
     m["edge_problems"] = edge
     _write_json(a.json, m)
+    if a.collect:
+        a.findings = F.dfm(m, files, a, rules is not None)
     if edge:   # needs no fab rule: copper outside the board is wrong for every fab
         print("FAIL")
         return FAIL
@@ -291,6 +300,8 @@ def cmd_fill(a) -> int:
         raise UnsupportedInput(f"--min names layers that are not in the files: {', '.join(unknown)} "
                                f"(copper layers found: {', '.join(r['layers'])})")
     r["judged"] = bool(mins)
+    if a.collect:
+        a.findings = F.fill(r, files, mins)
     print(f"board area {r['board_area_mm2']} mm2")
     for l, i in r["layers"].items():
         need = mins.get(l)
@@ -312,6 +323,8 @@ def cmd_wrongnet(a) -> int:
               f"{'at its end' if h['where'] == 'end' else 'along its length'} at {h['at_kicad']} on {', '.join(h['layers'])}")
     print(f"WRONG-NET {len(r.hits)}")
     _write_json(a.json, r.to_dict())
+    if a.collect:
+        a.findings = F.wrongnet(r, a.pcb)
     print("PASS" if r.ok else "FAIL")
     return PASS if r.ok else FAIL
 
@@ -368,6 +381,8 @@ def cmd_libcheck(a) -> int:
     for w in r.warns:
         print(f"  WARN {w['ref']}: {w['problem']}")
     _write_json(a.json, r.to_dict())
+    if a.collect:
+        a.findings = F.libcheck(r, a)
     print("PASS" if r.ok else "FAIL")
     return PASS if r.ok else FAIL
 
@@ -386,6 +401,8 @@ def cmd_dnp(a) -> int:
     for w in r.warns:
         print(f"  WARN {w}")
     _write_json(a.json, r.to_dict())
+    if a.collect:
+        a.findings = F.dnp(r, a)
     print("PASS" if r.ok else "FAIL")
     return PASS if r.ok else FAIL
 
@@ -417,6 +434,8 @@ def cmd_assembly(a) -> int:
     for n in r.notes:
         print(f"  NOTE {n}")
     _write_json(a.json, r.to_dict())
+    if a.collect:
+        a.findings = F.assembly(r, a)
     print("PASS" if r.ok else "FAIL")
     return PASS if r.ok else FAIL
 
@@ -449,6 +468,8 @@ def cmd_freeze_check(a) -> int:
         print("(EQUIVALENT files were rewritten without a real change; restore them from the backup, or pass "
               "--allow-equivalent if a rewrite is acceptable)")
     _write_json(a.json, r.to_dict())
+    if a.collect:
+        a.findings = F.freeze(r, a)
     print("PASS" if r.ok else "FAIL")
     return PASS if r.ok else FAIL
 
@@ -465,6 +486,31 @@ def _utf8_output() -> None:
                 pass
 
 
+def _outputs(p) -> None:
+    p.add_argument("--format", choices=["text", "agent", "github"], default="text",
+                   help="agent: a report for an AI agent to read (verdict, evidence, likely causes, next step); "
+                        "github: the text, then GitHub Actions annotations (and a job summary in GitHub Actions)")
+    p.add_argument("--sarif", metavar="FILE", help="also write the findings as SARIF 2.1.0 (GitHub code scanning)")
+
+
+_INPUTS = ("gerbers", "pcb", "record", "netlist", "ipc356", "parts", "sch")
+
+
+def _first_input(a) -> str | None:
+    return next((str(getattr(a, k)) for k in _INPUTS if getattr(a, k, None)), None)
+
+
+def _github(command: str, code: int, findings: list) -> None:
+    print(F.github(command, code, findings), end="")
+    summary = os.environ.get("GITHUB_STEP_SUMMARY")
+    if summary:
+        try:
+            with open(summary, "a", encoding="utf-8") as fh:
+                fh.write(F.step_summary(command, code, findings))
+        except OSError as e:
+            print(f"NOTE job summary not written: {e}", file=sys.stderr)
+
+
 def main(argv=None) -> int:
     _utf8_output()
     ap = argparse.ArgumentParser(prog="pcb-guardrails", description="Independent checks of PCB fab outputs.")
@@ -473,6 +519,7 @@ def main(argv=None) -> int:
 
     p = sub.add_parser("layers", help="show how the files in a Gerber folder were classified")
     p.add_argument("gerbers")
+    _outputs(p)
     p.set_defaults(fn=cmd_layers)
 
     p = sub.add_parser("netcheck", help="Gerber + drill connectivity vs. the schematic netlist (OPEN / SHORT)")
@@ -487,8 +534,7 @@ def main(argv=None) -> int:
     p.add_argument("--net-csv", help="write one row per net")
     p.add_argument("--clearance-report", type=float, default=0.2, help="report copper gaps below this (mm), default 0.2")
     p.add_argument("--allow-no-drill", action="store_true")
-    p.add_argument("--format", choices=["text", "agent"], default="text",
-                   help="agent: a report for an AI agent to read (verdict, evidence, likely causes, next step)")
+    _outputs(p)
     p.set_defaults(fn=cmd_netcheck)
 
     p = sub.add_parser("dfm", help="measure trace widths, gaps, holes, rings; judge with --rules")
@@ -497,17 +543,20 @@ def main(argv=None) -> int:
     p.add_argument("--rules", help="JSON with your fab's minimums (see examples/rules.example.json)")
     p.add_argument("--gap-window", type=float, default=0.5, help="search copper gaps up to this many mm (default 0.5); None = none that small")
     p.add_argument("--json")
+    _outputs(p)
     p.set_defaults(fn=cmd_dfm)
 
     p = sub.add_parser("fill", help="copper coverage per layer (catches unfilled pours)")
     p.add_argument("gerbers")
     p.add_argument("--min", action="append", metavar="LAYER=RATIO", help="e.g. In1.Cu=0.8 (repeatable)")
     p.add_argument("--json")
+    _outputs(p)
     p.set_defaults(fn=cmd_fill)
 
     p = sub.add_parser("wrongnet", help="tracks / vias in a .kicad_pcb touching a pad of a different net")
     p.add_argument("pcb")
     p.add_argument("--json")
+    _outputs(p)
     p.set_defaults(fn=cmd_wrongnet)
 
     p = sub.add_parser("libcheck", help="symbols / footprints exist on disk and their pin / pad numbers agree")
@@ -520,6 +569,7 @@ def main(argv=None) -> int:
     p.add_argument("--sym-lib-table", action="append", help="an extra symbol library table (repeatable)")
     p.add_argument("--fp-lib-table", action="append", help="an extra footprint library table (repeatable)")
     p.add_argument("--json")
+    _outputs(p)
     p.set_defaults(fn=cmd_libcheck)
 
     p = sub.add_parser("dnp", help="DNP agrees between the parts list, schematic and board; exclusive groups")
@@ -529,6 +579,7 @@ def main(argv=None) -> int:
     p.add_argument("--exclusive", action="append", metavar="REF,REF[,REF]",
                    help="parts that must never be fitted together (repeatable)")
     p.add_argument("--json")
+    _outputs(p)
     p.set_defaults(fn=cmd_dnp)
 
     p = sub.add_parser("assembly", help="BOM and position (pick-and-place) file vs. the schematic and the board")
@@ -544,6 +595,7 @@ def main(argv=None) -> int:
                    help="the assembler's rotations: Ref or Footprint, and Offset (degrees added to the board's angle)")
     p.add_argument("--ignore-values", action="store_true", help="the BOM's value column holds descriptions: not compared")
     p.add_argument("--json")
+    _outputs(p)
     p.set_defaults(fn=cmd_assembly)
 
     p = sub.add_parser("freeze", help="design freeze: record fingerprints of frozen files, then check nothing changed")
@@ -559,16 +611,39 @@ def main(argv=None) -> int:
                    help="pass files whose bytes changed but whose geometry/content did not (new UUIDs, dates, order)")
     q.add_argument("--json")
     q.add_argument("-v", "--verbose", action="store_true", help="also list unchanged files")
+    _outputs(q)
     q.set_defaults(fn=cmd_freeze_check)
 
     a = ap.parse_args(argv)
+    fmt, sarif = getattr(a, "format", "text"), getattr(a, "sarif", None)
+    command = f"freeze {a.freeze_cmd}" if a.cmd == "freeze" else a.cmd
+    a.collect, a.findings = fmt != "text" or bool(sarif), []
+    quiet = fmt == "agent" and a.cmd != "netcheck"   # netcheck writes its own agent report
+    reason = None
     try:
-        return a.fn(a)
+        with redirect_stdout(io.StringIO()) if quiet else nullcontext():
+            code = a.fn(a)
     except (UnsupportedInput, OSError, ValueError) as e:
         print(f"CANNOT CHECK: {e}", file=sys.stderr)
-        if getattr(a, "format", "text") == "agent":
-            print(render_cannot(a.cmd, str(e)), end="")
-        return CANNOT
+        code, reason = CANNOT, str(e)
+        a.findings = [F.cannot(reason, _first_input(a))]
+    if code == CANNOT and not any(f.level == "error" for f in a.findings):
+        a.findings.append(F.cannot("the input could not be checked", _first_input(a)))
+    if fmt == "agent":
+        if reason is not None:
+            print(render_cannot(a.cmd, reason), end="")
+        elif quiet:
+            print(render_findings(command, code, a.findings), end="")
+    elif fmt == "github":
+        _github(command, code, a.findings)
+    if sarif:
+        try:
+            Path(sarif).write_text(json.dumps(F.sarif(command, code, a.findings, __version__), indent=2,
+                                              ensure_ascii=False) + "\n", encoding="utf-8")
+        except OSError as e:   # the check ran, but the result asked for is missing: not a pass
+            print(f"CANNOT CHECK: SARIF not written: {e}", file=sys.stderr)
+            return CANNOT
+    return code
 
 
 if __name__ == "__main__":

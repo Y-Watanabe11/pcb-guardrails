@@ -209,13 +209,73 @@ Copper reaching up to 5 µm past the edge counts as *at* the edge: pours drawn t
 on the centre line. Whether copper may touch the edge at all is your fab's `min_copper_to_edge_mm`, which is measured
 to the centre line, ignoring castellated pads (and `min_hole_to_edge_mm` ignores castellated holes).
 
+## In CI (GitHub Actions)
+
+This repository is also a GitHub Action (from 0.4.1). It installs pcb-guardrails from the action's own version and
+runs one command; the step fails on exit 1 and on exit 2. The findings become annotations (the verdict with its
+counts first, then up to 50 findings; the log has all of them) and a table in the job summary.
+
+```yaml
+name: fab files
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      # the fab files and the netlist must exist here: committed, or exported in an earlier step with kicad-cli
+      - uses: Y-Watanabe11/pcb-guardrails@v0.4.1
+        with:
+          args: netcheck fab/gerbers --netlist board.net.xml --pcb board.kicad_pcb
+      - uses: Y-Watanabe11/pcb-guardrails@v0.4.1
+        if: always()   # run this check even when the one before failed
+        with:
+          args: fill fab/gerbers --min In1.Cu=0.8
+```
+
+`args` is split like a shell command line, but no shell runs it: quotes group words and nothing is expanded. Write
+paths with `/`.
+
+**Code scanning.** `--sarif FILE` (every check command), or the action's `sarif` input, writes the findings as SARIF
+2.1.0. Errors and warnings are results, located at the footprint's line in the `.kicad_pcb` when a finding is about a
+part, otherwise at the Gerber, drill, BOM or position file it is about. Notes (such as "the paste files were not
+compared") are tool notifications, not alerts. Exit 2 is an error result (NOT-CHECKED), so a run that checked
+nothing does not look like a clean board.
+
+```yaml
+    permissions:
+      contents: read
+      security-events: write   # for upload-sarif; GitHub's example adds actions: read for private repositories
+    steps:
+      - uses: actions/checkout@v5
+      - uses: Y-Watanabe11/pcb-guardrails@v0.4.1
+        with:
+          args: netcheck fab/gerbers --netlist board.net.xml --pcb board.kicad_pcb
+          sarif: netcheck.sarif
+      - uses: github/codeql-action/upload-sarif@v4
+        if: always()
+        with:
+          sarif_file: netcheck.sarif
+          category: netcheck
+```
+
+Give each upload its own `category`: GitHub fails a workflow run that uploads two SARIF files with the same tool
+and category. For private and internal repositories, GitHub's documentation says code scanning is available when
+GitHub Code Security features are enabled.
+
+Outside the action, `--format github` prints the same annotations after the text output, and appends the job
+summary when `GITHUB_STEP_SUMMARY` is set.
+
 ## For AI agents
 
-`netcheck --format agent` prints a report written for a language model: the verdict and exit code first, what was
-and was not checked, and for each problem the evidence, likely causes (root causes such as undrilled vias before the
-OPENs they cause) and the next step, including what not to do. Names of nets and parts come from the design files
-and are printed only inside `«...»`, on one line, so a net named like an instruction cannot pass for part of the
-report. The JSON output (`--json`) carries the same facts for programs.
+Every check command takes `--format agent` (netcheck since 0.2; the others from 0.4.1). It prints a report written
+for a language model: the verdict and exit code first, what was and was not checked, and for each problem the
+evidence, likely causes and the next step, including what not to do. netcheck works out the causes per problem
+(root causes such as undrilled vias before the OPENs they cause); the other commands give those of the rule. Names
+of nets and parts come from the design files and are printed only inside `«...»`, on one line, so a net named like
+an instruction cannot pass for part of the report. The JSON output (`--json`) carries the same facts for programs.
 
 - [`AGENTS.md`](https://github.com/Y-Watanabe11/pcb-guardrails/blob/main/AGENTS.md) — rules for an agent that designs or edits PCBs (pin numbers, sources of truth, what
   never to run on production files, when to stop and ask).
@@ -338,9 +398,9 @@ the synthetic test board is part of CI.
   the board's pads (MASK and PASTE, 0.3.0); the BOM and position file against the schematic and board, with
   per-part rotation offsets (`assembly`, 0.3.1); each layer's position against the board's pads (SHIFT, 0.3.2).
 - v0.4 (in progress): speed on large boards (0.4.0: one `netcheck` of the 10- and 12-layer public boards takes 22
-  and 33 s instead of 330 and 534 s, with identical results; `dfm` still about a minute there); running in CI (a
-  GitHub Action, findings as SARIF or GitHub annotations, `--format agent` for every command); Gerber, drill and
-  IPC-D-356 files from other CAD tools (only KiCad's have been tried).
+  and 33 s instead of 330 and 534 s, with identical results; `dfm` still about a minute there); running in CI (done,
+  not yet released: a GitHub Action, findings as GitHub annotations and SARIF, `--format agent` for every command);
+  Gerber, drill and IPC-D-356 files from other CAD tools (only KiCad's have been tried).
 - Later, not planned yet: 1:1 footprint print templates, headless LTspice batch runs.
 
 Related: [FabGate](https://pypi.org/project/fabgate/) wraps KiCad's DRC and schematic parity in a scored gate and
@@ -367,7 +427,10 @@ checks that a fab package has its files; pcb-guardrails checks what is in those 
   基板メーカー固有の回転補正は、人が用意した表（`--rotation-offsets`）で与えます。
 - ほかに、ベタの抜け（`fill`）、ファブの規則値との比較と基板外の銅（`dfm`）、凍結したファイルの書き換え（`freeze`）、
   別ネットのパッドに触れる配線（`wrongnet`）、ライブラリの実在とピン番号（`libcheck`）、DNP の食い違い（`dnp`）。
-- `netcheck --format agent` は AI エージェントが読んで動けるように、判定・証拠・原因の候補・次の手順を順に出力します。
+- `--format agent` は AI エージェントが読んで動けるように、判定・証拠・原因の候補・次の手順を順に出力します
+  （netcheck のほか、0.4.1 からすべての検査コマンドで）。
+- GitHub Actions で使えます（0.4.1 から、このリポジトリがそのまま Action）: 指摘を注釈とジョブの要約に出し、
+  `--sarif` で SARIF に書き出してコードスキャンに載せられます。確認できなかった実行（終了コード 2）もエラーとして出ます。
 - 大きな基板でも待たずに使えます: 10 層・12 層の公開基板で `netcheck` は 0.4.0 で 22 秒・33 秒（0.3.2 では 330 秒・
   534 秒。結果は同一）。
 - 故障を注入するベンチマーク（`benchmarks/faults.py`）: KiCad の公開デモ基板 12 枚・717 件で、穴の欠落・隣接パッドの

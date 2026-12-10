@@ -22,6 +22,8 @@ re-export to "make it pass" without saying so: the point is to check what the fa
    For a board from another CAD tool, use its IPC-D-356 netlist instead: `--ipc356 <board>.ipc` (no `--netlist` /
    `--pcb`). Tell the human that this compares with the board's nets, not the schematic's, and quote the offset
    and the notes the report prints.
+   From 0.4.1 every check command takes `--format agent` (`pcb-guardrails <command> --help` lists it): use it for
+   the steps below when the installed version has it, and read those reports the same way.
 4. Planes: `pcb-guardrails fill <gerber-folder> --min <plane layer>=<ratio>` for each layer that should be a
    pour (ask the human for the layers if the stack-up is not documented).
 5. Manufacturing minimums: `pcb-guardrails dfm <gerber-folder> --pcb <board>.kicad_pcb --rules <rules.json>` —
