@@ -250,3 +250,52 @@ field (KiCad 10.0.4 keeps the last 14 characters), and references are cut to 6 (
 repeat with different nets and are kept apart as `REF#n`). Two separately routed nets cut to one name would show
 as an extra OPEN; none appeared, since every OPEN / SHORT count matches the KiCad mode except where explained. A short
 between two such nets would be invisible in this mode.
+
+## Speed (2026-12-10)
+
+The next release makes `netcheck` and `dfm` faster on large boards without changing what they report. The 19 boards
+that load were exported again (as in *Method*, KiCad 10.0.4, plus IPC-D-356), with the 20 export-option variants of
+CM5_MINIMA_3, StickHub, video and jetson-agx-thor-baseboard (step 3). 0.3.2 and the new code ran `netcheck`,
+`netcheck --ipc356`, `fill` and `dfm --pcb` on them: 95 runs each. Exit code, printed output and JSON report are
+identical in every run.
+
+Times with three runs at a time on an 8 GB Mac (Python 3.12.9, shapely 2.1.2, GEOS 3.13.1):
+
+| Board | Command | 0.3.2 | Now |
+|---|---|---|---|
+| jetson-agx-thor-baseboard (10 layers, 85 MB `.kicad_pcb`) | `netcheck` | 330 s | 22 s |
+| | `netcheck --ipc356` | 290 s | 16 s |
+| | `dfm --pcb` | 135 s | 77 s |
+| vme-wren (12 layers) | `netcheck` | 534 s | 33 s |
+| | `netcheck --ipc356` | 498 s | 28 s |
+| | `dfm --pcb` | 150 s | 55 s |
+| the other 16 boards with a schematic | `netcheck` | 0.2 to 28 s | 0.1 to 4.4 s |
+
+`fill` is unchanged (13 and 18 s on the two large boards). Run alone, `netcheck` on jetson took 287 s and 20 s. Peak
+memory stays near 1 GB on the two large boards (`netcheck` on jetson 1027 MB and 842 MB, on vme-wren 634 MB and
+732 MB).
+
+Where 0.3.2 spent the time on jetson (profiled): about half in BREAKOUT, which merged every pour touching a hole
+before measuring how much of the hole it covers; about a quarter parsing the `.kicad_pcb` three times with sexpdata.
+The rest: each copper item tested against its neighbours one call at a time, a small track against a whole
+unprepared pour; through-hole pads searching every hole for their own; the clearance report measuring the exact
+distance of every nearby pair. What changed:
+
+- the board is parsed once per command, by a reader that gives sexpdata's tree and leaves any other syntax (comments,
+  brackets, quote marks, escapes in symbols, `nil` and `t`) to sexpdata. On 16271 KiCad files (the demo projects and
+  KiCad 10.0.4's symbol, footprint and template libraries) it gives the same tree with the same node types as
+  sexpdata, and is 2.6 times faster;
+- touching copper is found with one query per layer, each pair tested on the prepared larger shape; a hole inside
+  one piece of copper is counted as covered without merging anything, and partly covered holes and pads merge only
+  the copper cut to the hole or pad;
+- a through-hole pad finds its hole in a search tree;
+- the clearance report measures the exact distance only for pairs that can still change its result, and finds the
+  nearby pairs without buffering a whole pour when the box around it settles them.
+
+`tests/test_fast_paths.py` compares each of these with the way it replaced, on random copper (pours with antipads,
+tracks, pads, through and blind holes), and fails when a fault is put into the new code (a too strict distance
+filter, a touching hole counted as covered, pairs tested one way only, the box check removed).
+
+Tool defect found and fixed on the way: a first version kept the prepared shapes for the rest of the run. `dfm`,
+which keeps the copper while it measures, grew past 1.1 GB on jetson and was killed (exit 137, no report); the
+comparison with 0.3.2 showed the missing report. Prepared shapes are now dropped after each step.

@@ -336,9 +336,10 @@ the synthetic test board is part of CI.
 - v0.3 (done): every file of the fab and assembly package against the design: solder mask and paste files against
   the board's pads (MASK and PASTE, 0.3.0); the BOM and position file against the schematic and board, with
   per-part rotation offsets (`assembly`, 0.3.1); each layer's position against the board's pads (SHIFT, 0.3.2).
-- v0.4 (next): speed on large boards (one `netcheck` of the 10- and 12-layer public boards takes 1.5 to 8 minutes);
-  running in CI (a GitHub Action, findings as SARIF or GitHub annotations, `--format agent` for every command);
-  Gerber, drill and IPC-D-356 files from other CAD tools (only KiCad's have been tried).
+- v0.4 (next): speed on large boards (done, not yet released: one `netcheck` of the 10- and 12-layer public boards
+  takes 22 and 33 s instead of 330 and 534 s, with identical results; `dfm` still about a minute there); running in
+  CI (a GitHub Action, findings as SARIF or GitHub annotations, `--format agent` for every command); Gerber, drill
+  and IPC-D-356 files from other CAD tools (only KiCad's have been tried).
 - Later, not planned yet: 1:1 footprint print templates, headless LTspice batch runs.
 
 Related: [FabGate](https://pypi.org/project/fabgate/) wraps KiCad's DRC and schematic parity in a scored gate and

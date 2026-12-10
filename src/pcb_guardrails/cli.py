@@ -22,7 +22,8 @@ from .dnp import run_dnp
 from .fill import run_fill
 from . import freeze as _freeze
 from .gerber import UnsupportedInput, discover
-from .kicad import copper_name, load_board, load_footprints, load_net_ties, load_netlist, load_pcb, load_schematic
+from .kicad import (copper_name, load_board, load_footprints, load_net_ties, load_netlist, load_pcb, load_schematic,
+                    shared_reads)
 from .libcheck import Item, Libraries, Vars, load_tables, run_libcheck
 from .maskpaste import load_tech
 from .parts import load_parts, natural_key
@@ -78,10 +79,11 @@ def cmd_netcheck(a) -> int:
     else:
         if not (a.netlist and a.pcb):
             raise UnsupportedInput("netcheck needs --netlist and --pcb (KiCad), or --ipc356 (any CAD tool)")
-        pads, vias, holes = load_board(a.pcb)
-        tech = load_tech(a.pcb)
-        netlist = load_netlist(a.netlist)
-        ties = load_net_ties(a.pcb)
+        with shared_reads():   # the board is parsed once, not three times
+            pads, vias, holes = load_board(a.pcb)
+            tech = load_tech(a.pcb)
+            netlist = load_netlist(a.netlist)
+            ties = load_net_ties(a.pcb)
     r = run_netcheck(files, pads, netlist, clearance_report=a.clearance_report, net_ties=ties, vias=vias, holes=holes,
                      tech=tech)
     if a.ipc356:

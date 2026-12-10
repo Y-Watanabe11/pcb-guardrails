@@ -18,10 +18,13 @@ consulted: the point is to check what the fab will build, not what the design da
 from __future__ import annotations
 
 import collections
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 
 import math
 
+import numpy as np
+import shapely
 from shapely.affinity import rotate, scale, translate
 from shapely.geometry import LineString, Point, box
 from shapely.ops import unary_union
@@ -48,6 +51,48 @@ DRILL_SIZE_TOL_MM = 0.005
 PAD_PROBE_SCALE = 0.8
 PAD_PROBE_FRACTION = 0.25
 PAD_MIN_COVERED = 0.9
+
+
+def _array(geoms: list) -> np.ndarray:
+    a = np.empty(len(geoms), dtype=object)
+    a[:] = geoms
+    return a
+
+
+@contextmanager
+def _prepared(*arrays: np.ndarray):
+    """Prepare the geometries for fast predicates while inside, then drop what was prepared here: a prepared ground
+    pour holds an index of its edges, and keeping hundreds of those for the rest of a run (dfm keeps the copper) costs
+    gigabytes on a large board."""
+    new = [a[~shapely.is_prepared(a)] for a in arrays]
+    for a in new:
+        shapely.prepare(a)
+    try:
+        yield
+    finally:
+        for a in new:
+            shapely.destroy_prepared(a)
+
+
+def _touching(tree: STRtree, tree_geoms: list, query_geoms: list | None = None) -> tuple[np.ndarray, np.ndarray]:
+    """(query index, tree index) of every pair whose geometries intersect; without ``query_geoms``, every pair of
+    the tree's own geometries, once each (k < j). Each test runs on the prepared geometry of the pair's larger
+    shape: a small track tested against an unprepared ground pour walks every edge of the pour."""
+    t_all = _array(tree_geoms)
+    q_all = t_all if query_geoms is None else _array(query_geoms)
+    qi, ti = tree.query(q_all)   # bounding boxes only
+    if query_geoms is None:
+        keep = qi < ti
+        qi, ti = qi[keep], ti[keep]
+    if not len(qi):
+        return qi, ti
+    q, t = q_all[qi], t_all[ti]
+    big = shapely.get_num_coordinates(t) >= shapely.get_num_coordinates(q)
+    hit = np.empty(len(qi), dtype=bool)
+    with _prepared(t[big], q[~big]):
+        hit[big] = shapely.intersects(t[big], q[big])
+        hit[~big] = shapely.intersects(q[~big], t[~big])
+    return qi[hit], ti[hit]
 
 
 class _UF:
@@ -77,9 +122,17 @@ class Copper:
     trees: dict[str, tuple[STRtree, list[int], list]] = field(default_factory=dict)
     hole_layers: list[frozenset[str]] = field(default_factory=list)   # per hole: the copper layers it joins
     flashes: dict[str, list] = field(default_factory=dict)            # per layer: (x, y) of its flashes
+    _plated: tuple | None = field(default=None, repr=False)
 
     def joins(self, h_i: int, layer: str) -> bool:
         return layer in self.hole_layers[h_i]
+
+    def plated_tree(self) -> tuple[STRtree | None, list[int]]:
+        """A search tree of the plated holes, and their indices in ``holes`` (built once)."""
+        if self._plated is None:
+            plated = [i for i, h in enumerate(self.holes) if h.plated]
+            self._plated = (STRtree([self.holes[i].geom for i in plated]) if plated else None, plated)
+        return self._plated
 
     @property
     def hole_base(self) -> int:
@@ -132,30 +185,27 @@ def build_copper(files: FabFiles) -> Copper:
         geoms = [items[i][1] for i in idx]
         tree = STRtree(geoms)
         cu.trees[l] = (tree, idx, geoms)
-        for k, gk in enumerate(geoms):
-            for j in tree.query(gk, predicate="intersects"):
-                if j != k:
-                    uf.union(idx[k], idx[j])
-    for h_i, h in enumerate(holes):
-        if not h.plated or h.diameter < MIN_HOLE_MM:
-            continue   # a zero-size "hole" is not drilled, so it is not plated and joins nothing
-        for layer, (tree, idx, _) in cu.trees.items():
-            if not cu.joins(h_i, layer):
-                continue   # a blind or buried via does not reach this layer
-            for j in tree.query(h.geom, predicate="intersects"):
-                uf.union(cu.hole_base + h_i, idx[j])
+        for k, j in zip(*(a.tolist() for a in _touching(tree, geoms))):
+            uf.union(idx[k], idx[j])
+    # a zero-size "hole" is not drilled, so it is not plated and joins nothing
+    drilled = [h_i for h_i, h in enumerate(holes) if h.plated and h.diameter >= MIN_HOLE_MM]
+    for layer, (tree, idx, geoms) in cu.trees.items():
+        reach = [h_i for h_i in drilled if cu.joins(h_i, layer)]   # a blind or buried via does not reach every layer
+        if not reach:
+            continue
+        for k, j in zip(*(a.tolist() for a in _touching(tree, geoms, [holes[h_i].geom for h_i in reach]))):
+            uf.union(cu.hole_base + reach[k], idx[j])
     return cu
 
 
 def _pad_cluster(cu: Copper, pad: Pad) -> int | None:
     pt = Point(pad.xy)
     if pad.kind == "thru_hole":
-        best = None
-        for h_i, h in enumerate(cu.holes):
-            if h.plated:
-                d = h.geom.distance(pt)
-                if d < 0.05 and (best is None or d < best[0]):
-                    best = (d, h_i)
+        tree, plated = cu.plated_tree()
+        # the nearest plated hole within 0.05 mm; of equal distances, the first in the drill files
+        near = [(cu.holes[plated[j]].geom.distance(pt), plated[j])
+                for j in tree.query(pt, predicate="dwithin", distance=0.05)] if plated else []
+        best = min((n for n in near if n[0] < 0.05), default=None)
         return cu.cluster(cu.hole_base + best[1]) if best else None
     layer = next((l for l in pad.layers if l in cu.trees), None)
     if layer is None:
@@ -169,6 +219,62 @@ def _pad_cluster(cu: Copper, pad: Pad) -> int | None:
             raise UnsupportedInput(f"pad {pad.ref}.{pad.pin} on {layer}: no copper at its centre, and {len(pieces)} separate "
                                    "pieces of copper within 0.05 mm; cannot tell which one it is on")
     return cu.cluster(hits[0]) if hits else None
+
+
+def _window(tree: STRtree, g, r: float) -> list[int]:
+    """The tree items whose bounding boxes meet that of ``g.buffer(r)``, in the tree's order. The buffer's arcs are
+    chords between points on the true circle, at most pi/32 apart (16 per quarter), so its bounding box lies between
+    that of ``g`` grown by r * cos(pi/64) and by r. When both boxes meet the same items, those are the answer and
+    the buffer (slow for a large pour) is never made."""
+    if g.is_empty:
+        return tree.query(g.buffer(r)).tolist()
+    x0, y0, x1, y1 = g.bounds
+    outer = tree.query(box(x0 - r, y0 - r, x1 + r, y1 + r))
+    s = r * 0.997   # below r * cos(pi/64) = 0.9988 r
+    if len(tree.query(box(x0 - s, y0 - s, x1 + s, y1 + s))) == len(outer):
+        return outer.tolist()
+    return tree.query(g.buffer(r)).tolist()
+
+
+def copper_gaps(cu: Copper, roots: list[int], net_of: dict[int, str], clearance_report: float) -> dict[str, dict]:
+    """Per copper layer, the smallest gap between two different pieces of copper (pairs whose bounding boxes come
+    within ``clearance_report`` + 0.05 mm of each other), and how many pairs of pieces are closer than
+    ``clearance_report``. ``roots``: the piece of every copper item; ``net_of``: the nets of a piece. Informational."""
+    clearance = {}
+    for l, (tree, idx, geoms) in cu.trees.items():
+        best, below = None, 0
+        seen = set()
+        arr = _array(geoms)
+        n_coords = shapely.get_num_coordinates(arr)
+        size = n_coords.tolist()
+        with _prepared(arr[n_coords >= 64]):
+            for k, gk in enumerate(geoms):
+                rk = roots[idx[k]]
+                for j in _window(tree, gk, clearance_report + 0.05):
+                    if j <= k:
+                        continue
+                    rj = roots[idx[j]]
+                    if rj == rk:
+                        continue
+                    key = (rk, rj) if rk < rj else (rj, rk)
+                    if best is not None:
+                        # the exact distance is needed only if this pair can be the new smallest gap or a new pair below
+                        # the report threshold; a quick test on the prepared larger shape rules most pairs out (pieces
+                        # of different clusters do not touch, so their distance is that of their outlines)
+                        need = best["mm"] if key in seen else max(best["mm"], clearance_report - 1e-6)
+                        a, b = (gk, geoms[j]) if size[k] >= size[j] else (geoms[j], gk)
+                        if not shapely.dwithin(a, b, need + 1e-9):
+                            continue
+                    d = gk.distance(geoms[j])
+                    if best is None or d < best["mm"]:
+                        pz = gk.boundary.interpolate(gk.boundary.project(geoms[j].centroid))
+                        best = {"mm": round(d, 4), "between": sorted([net_of.get(rk, "island"), net_of.get(rj, "island")]),
+                                "at_kicad": [round(pz.x, 2), round(-pz.y, 2)]}
+                    if d < clearance_report - 1e-6 and key not in seen:
+                        seen.add(key)
+                        below += 1
+        clearance[l] = {"min": best, "pairs_below_report_threshold": below, "report_threshold_mm": clearance_report}
+    return clearance
 
 
 @dataclass
@@ -226,18 +332,31 @@ def find_breakouts(cu: Copper, outline=None, full: float = 0.99) -> list[dict]:
     mis-registered layer, a pad too small for its hole). Holes that cross the board outline (castellated edges)
     are skipped; a layer with no copper at the hole (an unused inner-layer pad) is fine."""
     out = []
-    for h_i, h in enumerate(cu.holes):
-        if not h.plated or h.diameter < MIN_HOLE_MM or h.geom.is_empty:
+    todo = [h_i for h_i, h in enumerate(cu.holes) if h.plated and h.diameter >= MIN_HOLE_MM and not h.geom.is_empty
+            and (outline is None or outline.contains(h.geom))]
+    near_of: dict[tuple[int, str], list[int]] = collections.defaultdict(list)
+    for layer, (tree, _idx, geoms) in cu.trees.items():
+        reach = [h_i for h_i in todo if cu.joins(h_i, layer)]
+        if not reach:
             continue
-        if outline is not None and not outline.contains(h.geom):
-            continue
-        for layer, (tree, _idx, geoms) in cu.trees.items():
-            if not cu.joins(h_i, layer):
+        hole_geoms = _array([cu.holes[h_i].geom for h_i in reach])
+        ks, js = _touching(tree, geoms, hole_geoms)
+        # a hole inside one piece of copper is covered: no area to work out (most holes, on most layers)
+        copper = _array(geoms)[js]
+        with _prepared(copper):
+            inside = shapely.contains(copper, hole_geoms[ks])
+        whole = {reach[k] for k in ks[inside].tolist()}
+        for k, j in zip(ks.tolist(), js.tolist()):
+            if reach[k] not in whole:
+                near_of[(reach[k], layer)].append(j)
+    for h_i in todo:
+        h = cu.holes[h_i]
+        for layer, (_tree, _idx, geoms) in cu.trees.items():
+            js = near_of.get((h_i, layer))
+            if not js:
                 continue
-            near = [geoms[j] for j in tree.query(h.geom, predicate="intersects")]
-            if not near:
-                continue
-            covered = unary_union(near).intersection(h.geom).area / h.geom.area
+            # the copper over the hole: each piece cut to the hole first, so large pours are never merged whole
+            covered = unary_union([geoms[j].intersection(h.geom) for j in sorted(js)]).area / h.geom.area
             if 1e-3 < covered < full:
                 out.append({"layer": layer, "xy_kicad": [round(h.xy[0], 3), round(-h.xy[1], 3)],
                             "d_mm": round(h.diameter, 3), "covered": round(covered, 3)})
@@ -273,8 +392,18 @@ def pad_coverage(cu: Copper, pad: Pad) -> tuple[str, float] | None:
     if probe is None or layer is None:
         return None
     tree, _idx, geoms = cu.trees[layer]
-    near = [geoms[j] for j in tree.query(probe, predicate="intersects")]
-    return layer, (unary_union(near).intersection(probe).area / probe.area if near else 0.0)
+    return layer, covered_fraction(tree, geoms, probe)
+
+
+def covered_fraction(tree: STRtree, geoms: list, g) -> float:
+    """The fraction of ``g``'s area that the geometries of ``tree`` cover. Each piece is cut to ``g`` before they
+    are merged, so a large pour is never merged whole; ``g`` inside one piece is covered entirely."""
+    near = tree.query(g, predicate="intersects")
+    if not len(near):
+        return 0.0
+    if len(tree.query(g, predicate="within")):
+        return 1.0
+    return unary_union([geoms[j].intersection(g) for j in sorted(near.tolist())]).area / g.area
 
 
 def hole_shape(h: Hole) -> tuple[tuple[float, float], float, float, float]:
@@ -438,26 +567,32 @@ def run_netcheck(files: FabFiles, pads: list[Pad], netlist: Netlist,
 
     # copper islands without any pad (often harmless; reported, not failed)
     pad_clusters = set(clus)
+    roots = [cu.cluster(i) for i in range(len(cu.items))]
     area = collections.defaultdict(float)
     lay = collections.defaultdict(set)
+    members = collections.defaultdict(list)
     for i, (l, g) in enumerate(cu.items):
-        c = cu.cluster(i)
+        c = roots[i]
         if c not in pad_clusters:
             area[c] += g.area
             lay[c].add(l)
+            members[c].append(g)
     islands = []
     for c, a in sorted(area.items(), key=lambda kv: -kv[1])[:20]:
-        b = unary_union([g for i, (_, g) in enumerate(cu.items) if cu.cluster(i) == c]).bounds
+        b = unary_union(members[c]).bounds
         islands.append({"area_mm2": round(a, 3), "layers": sorted(lay[c]),
                         "bbox_kicad": [round(b[0], 2), round(-b[3], 2), round(b[2], 2), round(-b[1], 2)]})
 
     # per-net table
     layer_of = collections.defaultdict(set)
     for i, (l, _) in enumerate(cu.items):
-        layer_of[cu.cluster(i)].add(l)
+        layer_of[roots[i]].add(l)
+    pads_of = collections.defaultdict(list)
+    for p in pads:
+        pads_of[p.net].append(p)
     per_net = []
     for net in sorted({p.net for p in pads if real(p.net)}):
-        pl = [p for p in pads if p.net == net]
+        pl = pads_of[net]
         cs = {pad_c.get(id(p)) for p in pl}
         others = {q.net for c in cs for q in clus.get(c, []) if q.net != net and q.net is not None
                   and not (real(q.net) and tie.find(q.net) == tie.find(net))}
@@ -468,28 +603,7 @@ def run_netcheck(files: FabFiles, pads: list[Pad], netlist: Netlist,
 
     # smallest gap between different copper pieces, per layer (informational)
     net_of = {c: "/".join(sorted({q.net or "?" for q in pl})) for c, pl in clus.items()}
-    clearance = {}
-    for l, (tree, idx, geoms) in cu.trees.items():
-        best, below = None, 0
-        seen = set()
-        for k, gk in enumerate(geoms):
-            rk = cu.cluster(idx[k])
-            for j in tree.query(gk.buffer(clearance_report + 0.05)):
-                if j <= k:
-                    continue
-                rj = cu.cluster(idx[j])
-                if rj == rk:
-                    continue
-                d = gk.distance(geoms[j])
-                if best is None or d < best["mm"]:
-                    pz = gk.boundary.interpolate(gk.boundary.project(geoms[j].centroid))
-                    best = {"mm": round(d, 4), "between": sorted([net_of.get(rk, "island"), net_of.get(rj, "island")]),
-                            "at_kicad": [round(pz.x, 2), round(-pz.y, 2)]}
-                key = (rk, rj) if rk < rj else (rj, rk)
-                if d < clearance_report - 1e-6 and key not in seen:
-                    seen.add(key)
-                    below += 1
-        clearance[l] = {"min": best, "pairs_below_report_threshold": below, "report_threshold_mm": clearance_report}
+    clearance = copper_gaps(cu, roots, net_of, clearance_report)
 
     tiny = [{"xy_kicad": [round(h.xy[0], 3), round(-h.xy[1], 3)], "d_mm": h.diameter} for h in cu.holes
             if h.plated and h.diameter < MIN_HOLE_MM]

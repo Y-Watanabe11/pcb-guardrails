@@ -153,6 +153,10 @@ class GerberLayer:
     flashes: list = field(default_factory=list)          # (x, y) of every dark flash, mm, in file order
 
 
+_SELECT = re.compile(r"(G54)?D(\d+)")
+_OPERATION = re.compile(r"^(G0[123])?(?:X(-?\d+))?(?:Y(-?\d+))?(?:I(-?\d+))?(?:J(-?\d+))?(D0?[123])?$")
+
+
 def parse_gerber(path: str | Path, arc_max_err: float | None = None) -> GerberLayer:
     """``arc_max_err`` (mm): approximate arcs to within this distance (default: a fixed angular step)."""
     path = Path(path)
@@ -213,8 +217,9 @@ def parse_gerber(path: str | Path, arc_max_err: float | None = None) -> GerberLa
             lines.extend(LineString(list(p) + [p[0]]) for p in reg_polys)
             region, reg_polys, reg_pts = False, [], []
             continue
-        if re.fullmatch(r"(G54)?D(\d+)", c) and int(re.fullmatch(r"(G54)?D(\d+)", c).group(2)) >= 10:
-            cur = int(re.fullmatch(r"(G54)?D(\d+)", c).group(2))
+        m = _SELECT.fullmatch(c)
+        if m and int(m.group(2)) >= 10:
+            cur = int(m.group(2))
             continue
         if c in ("G01", "G02", "G03"):
             interp = c
@@ -223,7 +228,7 @@ def parse_gerber(path: str | Path, arc_max_err: float | None = None) -> GerberLa
             raise UnsupportedInput(f"{path.name}: single-quadrant arcs (G74) are not supported")
         if c in ("G75", "M02", "M00", "G90", "G71", "G70"):
             continue
-        m = re.match(r"^(G0[123])?(?:X(-?\d+))?(?:Y(-?\d+))?(?:I(-?\d+))?(?:J(-?\d+))?(D0?[123])?$", c)
+        m = _OPERATION.match(c)
         if not m:
             if c.startswith(("TF", "TA", "TD", "TO")):
                 continue

@@ -3,6 +3,19 @@
 Exit codes are part of the interface (0 pass, 1 fail, 2 not checked); every change to what they mean is listed
 under **Changed**.
 
+## [Unreleased]
+
+### Changed
+
+- Faster on large boards, with the same results. `netcheck` on the two largest public boards: 330 s to 22 s
+  (jetson-agx-thor-baseboard, 10 layers) and 534 s to 33 s (vme-wren, 12 layers); with `--ipc356` 290 s to 16 s
+  and 498 s to 28 s; `dfm --pcb` 135 s to 77 s and 150 s to 55 s (three runs at a time on an 8 GB Mac). Exit code,
+  printed output and JSON report are identical to 0.3.2 in all 95 runs (`netcheck`, `netcheck --ipc356`, `fill`,
+  `dfm` on the 19 public boards that load and 20 export-option variants). The `.kicad_pcb` is parsed once per
+  command instead of three times, by a reader that gives sexpdata's tree (the same on 16271 KiCad files) and leaves
+  other syntax to sexpdata; BREAKOUT, PAD-PARTIAL, the copper connectivity and the clearance report no longer merge
+  or measure whole pours where they do not need to. See `docs/public-boards.md` (*Speed*).
+
 ## [0.3.2] — 2026-12-09
 
 ### Added

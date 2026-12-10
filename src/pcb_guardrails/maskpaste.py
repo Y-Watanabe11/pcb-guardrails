@@ -169,6 +169,9 @@ def _bbox(node, grow: float) -> tuple[float, float, float, float] | None:
     return min(xs) - grow, min(ys) - grow, max(xs) + grow, max(ys) + grow
 
 
+_FP_GRAPHICS = ("fp_line", "fp_rect", "fp_circle", "fp_arc", "fp_poly", "fp_curve")
+
+
 def _on_layer(node, layer: str) -> bool:
     for k in ("layer", "layers"):
         for n in _kids(node, k):
@@ -203,11 +206,13 @@ def load_tech(path: str | Path) -> TechDesign:
         f_ratio = _margin(fp, "solder_paste_margin_ratio", old)
         if f_ratio is None:
             f_ratio = _margin(fp, "solder_paste_ratio", old)
-        fp_paste = set()
-        for s in ("F.Paste", "B.Paste"):
-            if any(_on_layer(g, s) for k in ("fp_line", "fp_rect", "fp_circle", "fp_arc", "fp_poly", "fp_curve")
-                   for g in _kids(fp, k)):
-                fp_paste.add(s)
+        drawn = set()   # the layers of the footprint's graphics
+        for g in fp[1:]:
+            if isinstance(g, list) and g and _S(g[0]) in _FP_GRAPHICS:
+                for k in ("layer", "layers"):
+                    for n in _kids(g, k):
+                        drawn.update(str(_S(v)) for v in n[1:])
+        fp_paste = {s for s in ("F.Paste", "B.Paste") if s in drawn}
         fp_pads = []
         for p in _kids(fp, "pad"):
             num, kind = str(p[1]), str(_S(p[2]))

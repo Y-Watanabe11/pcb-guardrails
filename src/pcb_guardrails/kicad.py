@@ -6,7 +6,9 @@ PCB nets drifted away from the schematic is caught rather than trusted.
 from __future__ import annotations
 
 import math
+import re
 import xml.etree.ElementTree as ET
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -50,15 +52,111 @@ class DesignHole:
     plated: bool
 
 
+_PARSED: dict[tuple, object] | None = None   # (every, options, text) -> tree, inside shared_reads() only
+
+
+@contextmanager
+def shared_reads():
+    """Inside, a file read again with the same text is parsed once (one command reads one board in several passes).
+    The trees are dropped on leaving, so a large board is not kept in memory for the rest of the run."""
+    global _PARSED
+    if _PARSED is not None:   # already inside
+        yield
+        return
+    _PARSED = {}
+    try:
+        yield
+    finally:
+        _PARSED = None
+
+# The S-expressions KiCad writes, read about three times faster than sexpdata and into the same tree: lists, plain
+# str for quoted strings, int or float where int() or float() accepts the atom, sexpdata.Symbol otherwise. Whitespace
+# is that of sexpdata (string.whitespace). Anything else (comments, [ ] brackets, quote marks, escapes in atoms,
+# the atoms nil and t, unbalanced parentheses) is left to sexpdata, so its result and its errors stay the same.
+_WS = " \t\n\r\x0b\x0c"
+_TOKEN = re.compile(rf'[{_WS}]*(?:(\()|(\))|"((?:[^"\\]|\\.)*)"|([^{_WS}()\[\]";\'\\][^{_WS}()\[\]";\\]*)|([^{_WS}]))',
+                    re.S)
+_ESCAPE = re.compile(r"\\(.)", re.S)
+
+
+class _NotPlain(Exception):
+    """The text uses S-expression syntax the fast reader leaves to sexpdata."""
+
+
+def _atom(token: str):
+    if token in ("nil", "t"):
+        raise _NotPlain
+    try:
+        return int(token)
+    except ValueError:
+        try:
+            return float(token)
+        except ValueError:
+            return sexpdata.Symbol(token)
+
+
+def _parse_plain(text: str) -> list:
+    """Every top-level expression of ``text``, as ``sexpdata.parse`` gives them."""
+    known: dict = {}
+    top: list = []
+    cur, stack = top, []
+    for m in _TOKEN.finditer(text):
+        kind = m.lastindex
+        if kind == 4:
+            token = m.group(4)
+            v = known.get(token, known)
+            if v is known:
+                v = known[token] = _atom(token)
+            cur.append(v)
+        elif kind == 1:
+            new: list = []
+            cur.append(new)
+            stack.append(cur)
+            cur = new
+        elif kind == 2:
+            if not stack:
+                raise _NotPlain
+            cur = stack.pop()
+        elif kind == 3:
+            body = m.group(3)
+            cur.append(_ESCAPE.sub(lambda e: sexpdata.String.unquote("\\" + e.group(1)), body) if "\\" in body else body)
+        else:
+            raise _NotPlain
+    if stack:
+        raise _NotPlain
+    return top
+
+
+def _parse(text: str, every: bool, **kw):
+    if not kw:
+        try:
+            top = _parse_plain(text)
+            if every:
+                return top
+            if len(top) == 1:
+                return top[0]
+        except _NotPlain:
+            pass
+    return sexpdata.parse(text, **kw) if every else sexpdata.loads(text, **kw)
+
+
 def read_sexpr(path: str | Path, every: bool = False, **kw):
     """Parse a KiCad S-expression file. Any parse failure becomes UnsupportedInput (exit 2), never a crash:
-    a file this tool cannot read must not count as either good or bad."""
+    a file this tool cannot read must not count as either good or bad.
+
+    Inside ``shared_reads()`` the tree of the same text is parsed once and shared: callers must not change it."""
     from .gerber import UnsupportedInput
     text = Path(path).read_text(encoding="utf-8")
+    key = (every, tuple(sorted(kw.items())), text)
+    if _PARSED is not None and key in _PARSED:
+        return _PARSED[key]
     try:
-        return sexpdata.parse(text, **kw) if every else sexpdata.loads(text, **kw)
+        tree = _parse(text, every, **kw)
     except Exception as e:   # sexpdata's errors are not ValueErrors
         raise UnsupportedInput(f"{path}: not a readable S-expression ({type(e).__name__}: {str(e)[:80].strip()})") from e
+    if _PARSED is not None:
+        _PARSED[key] = tree
+    return tree
 
 
 def _S(v):
@@ -66,7 +164,11 @@ def _S(v):
 
 
 def _kids(node, key):
-    return [c for c in node[1:] if isinstance(c, list) and c and _S(c[0]) == key]
+    # _S(c[0]) == key without making a str of every Symbol: the same test, called millions of times on a large board
+    return [c for c in node[1:] if isinstance(c, list) and c and type(c[0]) in _NAMES and str.__eq__(c[0], key)]
+
+
+_NAMES = (sexpdata.Symbol, str)
 
 
 def _reference(fp) -> str:
