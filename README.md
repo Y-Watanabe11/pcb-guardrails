@@ -34,7 +34,7 @@ board area 600.0 mm2
 FAIL
 ```
 
-Both are real output on synthetic boards (no real design involved). Reproduce them from a clone with
+Both are real outputs from synthetic boards (no real design involved). Reproduce them from a clone with
 `python examples/demo.py demo`; the same export without the faults (`demo/good`) passes.
 
 ## What it checks
