@@ -3,7 +3,7 @@
 Exit codes are part of the interface (0 pass, 1 fail, 2 not checked); every change to what they mean is listed
 under **Changed**.
 
-## [Unreleased]
+## [0.4.1] — 2026-12-10
 
 ### Added
 
@@ -29,6 +29,8 @@ under **Changed**.
 
 - Exit codes and the text output are unchanged: on the 95 public-board runs of the 0.4.0 comparison (`netcheck`,
   `netcheck --ipc356`, `fill`, `dfm`), exit code, printed output and JSON report are identical to 0.4.0.
+- The skill uses `--format agent` on every check command when the installed version has it (0.4.1 or later); it
+  still asks for 0.3.2 or later.
 
 ## [0.4.0] — 2026-12-10
 

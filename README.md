@@ -77,7 +77,7 @@ pip install pcb-guardrails
 Or a tagged release from GitHub:
 
 ```bash
-pip install "git+https://github.com/Y-Watanabe11/pcb-guardrails@v0.4.0"
+pip install "git+https://github.com/Y-Watanabe11/pcb-guardrails@v0.4.1"
 ```
 
 From a clone, for development:
@@ -398,9 +398,9 @@ the synthetic test board is part of CI.
   the board's pads (MASK and PASTE, 0.3.0); the BOM and position file against the schematic and board, with
   per-part rotation offsets (`assembly`, 0.3.1); each layer's position against the board's pads (SHIFT, 0.3.2).
 - v0.4 (in progress): speed on large boards (0.4.0: one `netcheck` of the 10- and 12-layer public boards takes 22
-  and 33 s instead of 330 and 534 s, with identical results; `dfm` still about a minute there); running in CI (done,
-  not yet released: a GitHub Action, findings as GitHub annotations and SARIF, `--format agent` for every command);
-  Gerber, drill and IPC-D-356 files from other CAD tools (only KiCad's have been tried).
+  and 33 s instead of 330 and 534 s, with identical results; `dfm` still about a minute there); running in CI
+  (0.4.1: a GitHub Action, findings as GitHub annotations and SARIF, `--format agent` for every command); Gerber,
+  drill and IPC-D-356 files from other CAD tools (only KiCad's have been tried).
 - Later, not planned yet: 1:1 footprint print templates, headless LTspice batch runs.
 
 Related: [FabGate](https://pypi.org/project/fabgate/) wraps KiCad's DRC and schematic parity in a scored gate and
